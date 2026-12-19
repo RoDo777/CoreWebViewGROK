@@ -53,6 +53,7 @@ namespace CoreWebView2
     {
         public int PlayerId { get; set; }
         public int Rank { get; set; } = 1;
+        public bool IsCurrentPlayer { get; set; }
         public int[] Res { get; set; } = new int[5]; // 0=Holz, 1=Lehm, 2=Schaf/Wolle, 3=Weizen, 4=Erz
         public bool HandUncertain { get; set; }
         public int TotalCards { get; set; }
@@ -111,6 +112,18 @@ namespace CoreWebView2
         [Browsable(false)]
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         public bool TurnCountdownVisible { get; set; } = true;
+
+        [Browsable(false)]
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public int ReplayDice1 { get; set; }
+
+        [Browsable(false)]
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public int ReplayDice2 { get; set; }
+
+        [Browsable(false)]
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public int ReplayDicePlayerId { get; set; } = -1;
 
         public event Action<int, int>? OwnResourceAdjusted;
         private readonly RectangleF[] _ownResSquareRects = new RectangleF[5];
@@ -501,6 +514,8 @@ namespace CoreWebView2
                 {
                     var hud = ordered[(startIdx + slot) % n];
                     DrawPlayerCornerHud(g, hud, cornerRects[slot]);
+                    if (hud.PlayerId == ReplayDicePlayerId)
+                        DrawReplayDice(g, cornerRects[slot], slot);
                 }
             }
 
@@ -528,6 +543,57 @@ namespace CoreWebView2
             }
         }
 
+        private void DrawReplayDice(Graphics g, RectangleF playerHud, int slot)
+        {
+            if (ReplayDice1 is < 1 or > 6 || ReplayDice2 is < 1 or > 6) return;
+
+            float dieSize = Math.Clamp(playerHud.Height * 0.68f, 44f, 56f);
+            float dieGap = Math.Max(8f, dieSize * 0.16f);
+            float diceX = playerHud.Left + (playerHud.Width - dieSize * 2f - dieGap) * 0.5f;
+            bool bottomCorner = slot is 0 or 3;
+            float diceY = bottomCorner
+                ? playerHud.Top - dieSize - 7f
+                : playerHud.Bottom + 7f;
+
+            DrawDie(g, diceX, diceY, dieSize, ReplayDice1);
+            DrawDie(g, diceX + dieSize + dieGap, diceY, dieSize, ReplayDice2);
+        }
+
+        private static void DrawDie(Graphics g, float x, float y, float size, int value)
+        {
+            var shadowBounds = new RectangleF(x + 1.5f, y + 2f, size, size);
+            using (var shadowPath = CreateRoundedRect(shadowBounds, size * 0.17f))
+            using (var shadowBrush = new SolidBrush(Color.FromArgb(95, 0, 0, 0)))
+                g.FillPath(shadowBrush, shadowPath);
+
+            var bounds = new RectangleF(x, y, size, size);
+            using var path = CreateRoundedRect(bounds, size * 0.17f);
+            using var fill = new SolidBrush(Color.FromArgb(250, 250, 246));
+            using var border = new Pen(Color.FromArgb(35, 35, 35), Math.Max(1.2f, size * 0.055f));
+            using var pipBrush = new SolidBrush(Color.FromArgb(30, 30, 30));
+
+            g.FillPath(fill, path);
+            g.DrawPath(border, path);
+
+            (int Column, int Row)[] pips = value switch
+            {
+                1 => new[] { (1, 1) },
+                2 => new[] { (0, 0), (2, 2) },
+                3 => new[] { (0, 0), (1, 1), (2, 2) },
+                4 => new[] { (0, 0), (2, 0), (0, 2), (2, 2) },
+                5 => new[] { (0, 0), (2, 0), (1, 1), (0, 2), (2, 2) },
+                _ => new[] { (0, 0), (2, 0), (0, 1), (2, 1), (0, 2), (2, 2) }
+            };
+
+            float pipSize = size * 0.15f;
+            foreach (var (column, row) in pips)
+            {
+                float pipX = x + size * (0.25f + column * 0.25f);
+                float pipY = y + size * (0.25f + row * 0.25f);
+                g.FillEllipse(pipBrush, pipX - pipSize * 0.5f, pipY - pipSize * 0.5f, pipSize, pipSize);
+            }
+        }
+
         private void DrawPlayerCornerHud(Graphics g, CatanPlayerHudInfo hud, RectangleF rect)
         {
             Color pCol = GetPlayerDrawingColor(hud.PlayerId);
@@ -535,13 +601,17 @@ namespace CoreWebView2
 
             using var path = CreateRoundedRect(rect, 10f);
             using var bgBrush = new SolidBrush(bgCol);
-            using var borderPen = new Pen(Color.FromArgb(220, 20, 20, 20), 1.8f);
+            Color borderColor = hud.IsCurrentPlayer
+                ? Color.FromArgb(255, 235, 70)
+                : Color.FromArgb(220, 20, 20, 20);
+            float borderWidth = hud.IsCurrentPlayer ? 5f : 1.8f;
+            using var borderPen = new Pen(borderColor, borderWidth);
             g.FillPath(bgBrush, path);
             g.DrawPath(borderPen, path);
 
             // Prominenter Rang oben mittig in Spielerfarbe auf heller Plakette
             float pillH = Math.Clamp(rect.Height * 0.34f, 22f, 28f);
-            float pillW = Math.Min(rect.Width - 20f, pillH * 2.4f);
+            float pillW = Math.Min(rect.Width - 20f, pillH * 1.15f);
             var pillRect = new RectangleF(rect.X + (rect.Width - pillW) * 0.5f, rect.Y + 5f, pillW, pillH);
             using (var pillPath = CreateRoundedRect(pillRect, 6f))
             using (var pillBrush = new SolidBrush(Color.FromArgb(245, 245, 240)))

@@ -233,6 +233,9 @@ namespace CoreWebView2
             _moveBoard.Harbors = _boardView.Harbors;
             _moveBoard.PlayerHuds = _boardView.PlayerHuds;
             _moveBoard.MyPlayerId = _boardView.MyPlayerId;
+            _moveBoard.ReplayDice1 = _lastDice1;
+            _moveBoard.ReplayDice2 = _lastDice2;
+            _moveBoard.ReplayDicePlayerId = _lastDicePlayerId;
             _moveBoard.TurnCountdownSeconds = -1;
             _moveBoard.TurnCountdownVisible = false;
         }

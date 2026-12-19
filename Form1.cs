@@ -27,10 +27,10 @@ namespace CoreWebView2
             this.Size = new Size(1600, 920);
             this.MinimumSize = new Size(1200, 750);
 
-            var bottomScreen = Screen.AllScreens.OrderByDescending(s => s.Bounds.Top).First();
+            var startupScreen = Screen.FromPoint(Cursor.Position);
             this.StartPosition = FormStartPosition.Manual;
-            this.Location = bottomScreen.WorkingArea.Location;
-            this.WindowState = FormWindowState.Maximized;
+            this.Location = startupScreen.WorkingArea.Location;
+            this.WindowState = FormWindowState.Normal;
 
             this.BackColor = Color.FromArgb(24, 24, 28);
         }
@@ -87,6 +87,9 @@ namespace CoreWebView2
         private int _largestArmyHolder = -1;
         private int _largestArmyBest = 2;
         private string _lastDiceText = "-";
+        private int _lastDice1;
+        private int _lastDice2;
+        private int _lastDicePlayerId = -1;
         private string _lastActionHint = "noch kein Zug";
         private string _activeTradeOffer = "";
 
@@ -163,8 +166,6 @@ namespace CoreWebView2
 
         private async void Form1_Load(object sender, EventArgs e)
         {
-            this.WindowState = FormWindowState.Maximized;
-
             _boardView = new CatanBoardControl();
             this.Controls.Add(_boardView);
             _boardView.BringToFront();
@@ -227,7 +228,15 @@ namespace CoreWebView2
                 catch { }
             }
 
-            await webView21.EnsureCoreWebView2Async(null);
+            string webViewUserDataFolder = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "CoreWebViewGROK",
+                "WebView2");
+            Directory.CreateDirectory(webViewUserDataFolder);
+            var webViewEnvironment = await CoreWebView2Environment.CreateAsync(
+                browserExecutableFolder: null,
+                userDataFolder: webViewUserDataFolder);
+            await webView21.EnsureCoreWebView2Async(webViewEnvironment);
             webView21.CoreWebView2.WebResourceResponseReceived += CoreWebView2_WebResourceResponseReceived;
             webView21.ZoomFactorChanged += (s, args) =>
             {
@@ -638,6 +647,9 @@ namespace CoreWebView2
             _largestArmyHolder = -1;
             _largestArmyBest = 2;
             _lastDiceText = "-";
+            _lastDice1 = 0;
+            _lastDice2 = 0;
+            _lastDicePlayerId = -1;
             _activeTradeOffer = "";
             _ownTurnSecondsFromMatch = false;
             _ownTurnSeconds = 90;
@@ -906,6 +918,7 @@ namespace CoreWebView2
                 {
                     PlayerId = p.Index,
                     Rank = rank,
+                    IsCurrentPlayer = p.Index == _activePlayerIndex,
                     Res = (int[])p.Res.Clone(),
                     HandUncertain = p.HandUncertain,
                     TotalCards = p.TotalCards,
@@ -948,6 +961,9 @@ namespace CoreWebView2
 
         private string BuildProtocolText()
         {
+            if (_boardView is not CatanBoardControl boardView)
+                return "Spielbrett noch nicht initialisiert.";
+
             var sb = new StringBuilder();
             var orderedPlayers = _players.Values.OrderBy(p => p.Index).ToList();
 
@@ -1041,7 +1057,7 @@ namespace CoreWebView2
             for (int r = 1; r <= 5; r++)
             {
                 int y = r - 3;
-                var rowTiles = (_boardView?.Tiles ?? new List<CatanHexTile>())
+                var rowTiles = boardView.Tiles
                     .Where(t => t.Y == y)
                     .OrderBy(t => t.X)
                     .ToList();
@@ -1088,7 +1104,7 @@ namespace CoreWebView2
                     ? $"Entw: {p.DevCardsInHand} ({string.Join(", ", p.OwnDevCards)}, Ritter: {p.KnightsPlayed})"
                     : $"Entw: {p.DevCardsInHand} (Ritter: {p.KnightsPlayed})";
 
-                var harbors = _boardView?.GetPlayerHarbors(p.Index) ?? new List<string>();
+                var harbors = boardView.GetPlayerHarbors(p.Index);
                 string harborTxt = harbors.Count > 0 ? $" | Häfen: {string.Join(", ", harbors)}" : "";
 
                 sb.AppendLine($"SPLR: {role} {col} [{p.Name}{eloTxt}] (Pos {p.Index + 1}, {vpTxt}) | Hand: {p.TotalCards} ({handTxt}) | {devTxt}{harborTxt}");
@@ -1109,7 +1125,7 @@ namespace CoreWebView2
             sb.AppendLine();
 
             sb.AppendLine("// STAND");
-            var robberTile = _boardView?.Tiles?.FirstOrDefault(t => t.HasRobber);
+            var robberTile = boardView.Tiles.FirstOrDefault(t => t.HasRobber);
             string robberStr = robberTile != null && CatanBoardControl.TryMapAxialToRowCol(robberTile.X, robberTile.Y, out int rRow, out int rCol)
                 ? $"T({rRow}-{rCol})"
                 : "-";
@@ -1118,9 +1134,9 @@ namespace CoreWebView2
             foreach (var p in orderedPlayers)
             {
                 string col = CatanBoardControl.GetPlayerColorName(p.Index);
-                var sieds = _boardView.Buildings.Where(b => b.PlayerId == p.Index && !b.IsCity).Select(b => b.ProtocolLabel).ToList();
-                var stdts = _boardView.Buildings.Where(b => b.PlayerId == p.Index && b.IsCity).Select(b => b.ProtocolLabel).ToList();
-                var strs = _boardView.Roads.Where(r => r.PlayerId == p.Index).Select(r => r.ProtocolLabel).ToList();
+                var sieds = boardView.Buildings.Where(b => b.PlayerId == p.Index && !b.IsCity).Select(b => b.ProtocolLabel).ToList();
+                var stdts = boardView.Buildings.Where(b => b.PlayerId == p.Index && b.IsCity).Select(b => b.ProtocolLabel).ToList();
+                var strs = boardView.Roads.Where(r => r.PlayerId == p.Index).Select(r => r.ProtocolLabel).ToList();
 
                 if (sieds.Count > 0) sb.AppendLine($"SIED: {col} {string.Join(", ", sieds)}");
                 if (stdts.Count > 0) sb.AppendLine($"STDT: {col} {string.Join(", ", stdts)}");

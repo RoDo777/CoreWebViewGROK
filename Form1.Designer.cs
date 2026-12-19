@@ -81,7 +81,7 @@
             Controls.Add(webView21);
             Name = "Form1";
             Text = "Form1";
-            WindowState = FormWindowState.Maximized;
+            WindowState = FormWindowState.Normal;
             Load += Form1_Load;
             ((System.ComponentModel.ISupportInitialize)webView21).EndInit();
             ResumeLayout(false);

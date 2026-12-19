@@ -396,6 +396,9 @@ namespace CoreWebView2
                                     {
                                         if (ownerIndex >= 0) _activePlayerIndex = ownerIndex;
                                         _activeTradeOffer = "";
+                                        _lastDice1 = d1;
+                                        _lastDice2 = d2;
+                                        _lastDicePlayerId = ownerIndex;
                                         _lastDiceText = $"{d1}+{d2}={rollSum}";
                                         _lastActionHint = $"{GetShortPlayerLabel(ownerIndex)} Wurf {_lastDiceText}";
                                         if (IsLiveTraffic(source) && ownerIndex == _myPlayerIndex) StopMyTurnTimer();
@@ -446,6 +449,8 @@ namespace CoreWebView2
                     if (TryExtractRobberMove(bytes, out int rx, out int ry))
                     {
                         _boardView?.MoveRobberTo(rx, ry);
+                        if (source == "REPLAY")
+                            _moveBoard?.MoveRobberTo(rx, ry);
                         string rLbl = CatanBoardControl.TryMapAxialToRowCol(rx, ry, out int rr, out int rc) ? $"T({rr}-{rc})" : $"({rx},{ry})";
                         _lastActionHint = $"{GetShortPlayerLabel(ownerIndex)} Räuber -> {rLbl}";
                     }
