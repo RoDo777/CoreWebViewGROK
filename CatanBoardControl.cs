@@ -53,6 +53,7 @@ namespace CoreWebView2
     {
         public int PlayerId { get; set; }
         public int Rank { get; set; } = 1;
+        public int VictoryPoints { get; set; }
         public bool IsCurrentPlayer { get; set; }
         public int[] Res { get; set; } = new int[5]; // 0=Holz, 1=Lehm, 2=Schaf/Wolle, 3=Weizen, 4=Erz
         public bool HandUncertain { get; set; }
@@ -97,9 +98,21 @@ namespace CoreWebView2
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         public List<CatanRoad> Roads { get; set; } = new List<CatanRoad>();
 
+        private List<CatanPlayerHudInfo> _playerHuds = new List<CatanPlayerHudInfo>();
+        private readonly HashSet<(int playerId, int resourceIndex)> _highlightedResourceSquares = new();
+        private readonly System.Windows.Forms.Timer _resourceHighlightTimer = new() { Interval = 1000 };
+        private bool _resourceHighlightsRed;
+        private readonly System.Windows.Forms.Timer _diceNumberHighlightTimer = new() { Interval = 1000 };
+        private int _highlightedDiceNumber;
+        private bool _diceNumberHighlightsRed;
+
         [Browsable(false)]
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-        public List<CatanPlayerHudInfo> PlayerHuds { get; set; } = new List<CatanPlayerHudInfo>();
+        public List<CatanPlayerHudInfo> PlayerHuds
+        {
+            get => _playerHuds;
+            set => SetPlayerHuds(value);
+        }
 
         [Browsable(false)]
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -108,6 +121,10 @@ namespace CoreWebView2
         [Browsable(false)]
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         public int TurnCountdownSeconds { get; set; } = -1;
+
+        [Browsable(false)]
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public int TurnCountdownPlayerId { get; set; } = -1;
 
         [Browsable(false)]
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -125,8 +142,21 @@ namespace CoreWebView2
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         public int ReplayDicePlayerId { get; set; } = -1;
 
+        [Browsable(false)]
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public bool IsReplayView { get; set; }
+
         public event Action<int, int>? OwnResourceAdjusted;
         private readonly RectangleF[] _ownResSquareRects = new RectangleF[5];
+        private readonly List<(RectangleF Bounds, string Text)> _hudToolTipRegions = new();
+        private readonly ToolTip _hudToolTip = new()
+        {
+            AutoPopDelay = 10000,
+            InitialDelay = 500,
+            ReshowDelay = 100,
+            ShowAlways = true
+        };
+        private string _activeHudToolTip = string.Empty;
 
         public CatanBoardControl()
         {
@@ -135,14 +165,95 @@ namespace CoreWebView2
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
             BackColor = Color.FromArgb(70, 130, 180);
             MouseClick += CatanBoardControl_MouseClick;
+            _resourceHighlightTimer.Tick += (_, _) =>
+            {
+                _resourceHighlightsRed = !_resourceHighlightsRed;
+                Invalidate();
+            };
+            _diceNumberHighlightTimer.Tick += (_, _) =>
+            {
+                _diceNumberHighlightsRed = !_diceNumberHighlightsRed;
+                Invalidate();
+            };
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _resourceHighlightTimer.Dispose();
+                _diceNumberHighlightTimer.Dispose();
+                _hudToolTip.Dispose();
+            }
+            base.Dispose(disposing);
         }
 
         public void ResetPieces()
         {
             Buildings.Clear();
             Roads.Clear();
+            _playerHuds = new List<CatanPlayerHudInfo>();
+            ClearResourceChangeHighlights();
+            TurnCountdownSeconds = -1;
+            TurnCountdownPlayerId = -1;
             Invalidate();
         }
+
+        public void ClearResourceChangeHighlights()
+        {
+            _highlightedResourceSquares.Clear();
+            _resourceHighlightTimer.Stop();
+            _resourceHighlightsRed = false;
+            Invalidate();
+        }
+
+        public void SetDiceNumberHighlight(int number)
+        {
+            int highlightedNumber = number >= 2 && number <= 12 && number != 7 ? number : 0;
+            if (_highlightedDiceNumber == highlightedNumber) return;
+
+            _highlightedDiceNumber = highlightedNumber;
+            _diceNumberHighlightsRed = false;
+            if (highlightedNumber == 0)
+                _diceNumberHighlightTimer.Stop();
+            else
+                _diceNumberHighlightTimer.Start();
+            Invalidate();
+        }
+
+        private void SetPlayerHuds(List<CatanPlayerHudInfo>? playerHuds)
+        {
+            var updatedHuds = playerHuds ?? new List<CatanPlayerHudInfo>();
+            bool hasChanges = false;
+
+            foreach (var updatedHud in updatedHuds)
+            {
+                var previousHud = _playerHuds.FirstOrDefault(hud => hud.PlayerId == updatedHud.PlayerId);
+                if (previousHud?.Res == null || updatedHud.Res == null) continue;
+
+                int resourceCount = Math.Min(5, Math.Min(previousHud.Res.Length, updatedHud.Res.Length));
+                for (int resourceIndex = 0; resourceIndex < resourceCount; resourceIndex++)
+                {
+                    if (previousHud.Res[resourceIndex] == updatedHud.Res[resourceIndex]) continue;
+                    _highlightedResourceSquares.Add((updatedHud.PlayerId, resourceIndex));
+                    hasChanges = true;
+                }
+            }
+
+            _playerHuds = updatedHuds;
+            if (hasChanges)
+            {
+                if (!_resourceHighlightTimer.Enabled)
+                {
+                    _resourceHighlightsRed = false;
+                    _resourceHighlightTimer.Start();
+                }
+                Invalidate();
+            }
+        }
+
+        private bool IsResourceHighlighted(int playerId, int resourceIndex) =>
+            _highlightedResourceSquares.Contains((playerId, resourceIndex));
 
         private void CatanBoardControl_MouseClick(object? sender, MouseEventArgs e)
         {
@@ -164,6 +275,29 @@ namespace CoreWebView2
                     return;
                 }
             }
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            string text = string.Empty;
+            foreach (var region in _hudToolTipRegions)
+            {
+                if (!region.Bounds.Contains(e.Location)) continue;
+                text = region.Text;
+                break;
+            }
+
+            if (text == _activeHudToolTip) return;
+            _activeHudToolTip = text;
+            _hudToolTip.SetToolTip(this, text);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            _activeHudToolTip = string.Empty;
+            _hudToolTip.SetToolTip(this, string.Empty);
         }
 
         public void MoveRobberTo(int targetX, int targetY)
@@ -386,6 +520,7 @@ namespace CoreWebView2
 
         protected override void OnPaint(PaintEventArgs e)
         {
+            _hudToolTipRegions.Clear();
             base.OnPaint(e);
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -422,7 +557,14 @@ namespace CoreWebView2
 
                 if (tile.DiceNumber > 0)
                 {
-                    DrawNumberChit(g, cx, cy, tile.DiceNumber, radius);
+                    DrawNumberChit(
+                        g,
+                        cx,
+                        cy,
+                        tile.DiceNumber,
+                        radius,
+                        tile.DiceNumber == _highlightedDiceNumber,
+                        _diceNumberHighlightsRed);
                 }
 
                 if (tile.HasRobber)
@@ -489,10 +631,14 @@ namespace CoreWebView2
                 }
             }
 
-            // 4 breitere Spieler-Stat-Boxen in den Ecken (Uhrzeigersinn ab Unten-Links = ICH)
-            float hudBoxW = Math.Clamp(Width * 0.24f, 132f, 178f);
-            float hudBoxH = Math.Clamp(Height * 0.18f, 68f, 84f);
+            // Spieler-Stat-Boxen laufen im Uhrzeigersinn ab Oben-Links = ICH.
+            float hudBoxW = IsReplayView
+                ? Math.Clamp(Math.Min(Width, Height) * 0.23f, 132f, 178f)
+                : Math.Clamp(Width * 0.24f, 132f, 178f);
+            float hudBoxH = IsReplayView ? hudBoxW : Math.Clamp(Height * 0.18f, 68f, 84f);
             float hudMargin = 8f;
+            RectangleF countdownHudRect = RectangleF.Empty;
+            int countdownHudSlot = -1;
 
             if (PlayerHuds != null && PlayerHuds.Count > 0)
             {
@@ -501,26 +647,55 @@ namespace CoreWebView2
                 int startIdx = ordered.FindIndex(h => h.PlayerId == MyPlayerId);
                 if (startIdx < 0) startIdx = 0;
 
-                // Slot 0: Unten-Links (ICH), Slot 1: Oben-Links (+1), Slot 2: Oben-Rechts (+2), Slot 3: Unten-Rechts (+3)
+                // Slot 0: Oben-Links (ICH), danach im Uhrzeigersinn.
                 RectangleF[] cornerRects =
                 {
-                    new RectangleF(hudMargin, Height - hudBoxH - hudMargin, hudBoxW, hudBoxH),
                     new RectangleF(hudMargin, hudMargin, hudBoxW, hudBoxH),
                     new RectangleF(Width - hudBoxW - hudMargin, hudMargin, hudBoxW, hudBoxH),
-                    new RectangleF(Width - hudBoxW - hudMargin, Height - hudBoxH - hudMargin, hudBoxW, hudBoxH)
+                    new RectangleF(Width - hudBoxW - hudMargin, Height - hudBoxH - hudMargin, hudBoxW, hudBoxH),
+                    new RectangleF(hudMargin, Height - hudBoxH - hudMargin, hudBoxW, hudBoxH)
                 };
+
+                if (n >= 3)
+                {
+                    float rightCenterX = cornerRects[1].Left + cornerRects[1].Width * 0.5f;
+                    float rightX = rightCenterX + (Width - hudMargin - rightCenterX) / 3f;
+                    float arrowStartY = cornerRects[1].Bottom;
+                    float arrowEndY = cornerRects[2].Top;
+                    float arrowTrim = (arrowEndY - arrowStartY) * 0.1f;
+                    DrawDirectionArrow(
+                        g,
+                        new PointF(rightX, arrowStartY + arrowTrim),
+                        new PointF(rightX, arrowEndY - arrowTrim));
+                }
+                if (n >= 4)
+                {
+                    float leftCenterX = cornerRects[0].Left + cornerRects[0].Width * 0.5f;
+                    float leftX = leftCenterX - (leftCenterX - hudMargin) / 3f;
+                    float arrowStartY = cornerRects[3].Top;
+                    float arrowEndY = cornerRects[0].Bottom;
+                    float arrowTrim = (arrowStartY - arrowEndY) * 0.1f;
+                    DrawDirectionArrow(
+                        g,
+                        new PointF(leftX, arrowStartY - arrowTrim),
+                        new PointF(leftX, arrowEndY + arrowTrim));
+                }
 
                 for (int slot = 0; slot < Math.Min(4, n); slot++)
                 {
                     var hud = ordered[(startIdx + slot) % n];
                     DrawPlayerCornerHud(g, hud, cornerRects[slot]);
+                    if (hud.PlayerId == TurnCountdownPlayerId)
+                    {
+                        countdownHudRect = cornerRects[slot];
+                        countdownHudSlot = slot;
+                    }
                     if (hud.PlayerId == ReplayDicePlayerId)
                         DrawReplayDice(g, cornerRects[slot], slot);
                 }
             }
 
-            // Live-Countdown direkt ueber der eigenen Box unten links (kein Konflikt mit Haefen)
-            if (TurnCountdownSeconds >= 0 && TurnCountdownVisible)
+            if (TurnCountdownSeconds >= 0 && TurnCountdownVisible && countdownHudSlot >= 0)
             {
                 Color timerColor = TurnCountdownSeconds >= 16 ? Color.FromArgb(15, 110, 35) :
                                    TurnCountdownSeconds >= 10 ? Color.FromArgb(245, 210, 30) :
@@ -533,14 +708,41 @@ namespace CoreWebView2
 
                 string txt = TurnCountdownSeconds.ToString();
                 SizeF sz = g.MeasureString(txt, font);
-                float tx = hudMargin + 4f;
-                float ty = (PlayerHuds != null && PlayerHuds.Count > 0)
-                    ? (Height - hudBoxH - hudMargin - sz.Height - 2f)
-                    : (Height - sz.Height - 10f);
+                float tx = countdownHudRect.X + 4f;
+                float ty = countdownHudSlot < 2
+                    ? countdownHudRect.Bottom + 2f
+                    : countdownHudRect.Top - sz.Height - 2f;
 
                 g.DrawString(txt, font, shadowBrush, tx + 2.5f, ty + 2.5f);
                 g.DrawString(txt, font, textBrush, tx, ty);
             }
+        }
+
+        private static void DrawDirectionArrow(Graphics g, PointF start, PointF end)
+        {
+            using var outlinePen = new Pen(Color.FromArgb(190, 0, 0, 0), 3.2f)
+            {
+                StartCap = LineCap.Round,
+                EndCap = LineCap.Round
+            };
+            using var arrowPen = new Pen(Color.FromArgb(235, 255, 255, 255), 1.4f)
+            {
+                StartCap = LineCap.Round,
+                EndCap = LineCap.Round
+            };
+
+            g.DrawLine(outlinePen, start, end);
+            g.DrawLine(arrowPen, start, end);
+
+            float direction = Math.Sign(end.Y - start.Y);
+            float headLength = 21f;
+            float headHalfWidth = headLength * MathF.Tan(MathF.PI / 6f);
+            PointF leftWing = new(end.X - headHalfWidth, end.Y - direction * headLength);
+            PointF rightWing = new(end.X + headHalfWidth, end.Y - direction * headLength);
+            g.DrawLine(outlinePen, end, leftWing);
+            g.DrawLine(outlinePen, end, rightWing);
+            g.DrawLine(arrowPen, end, leftWing);
+            g.DrawLine(arrowPen, end, rightWing);
         }
 
         private void DrawReplayDice(Graphics g, RectangleF playerHud, int slot)
@@ -550,7 +752,7 @@ namespace CoreWebView2
             float dieSize = Math.Clamp(playerHud.Height * 0.68f, 44f, 56f);
             float dieGap = Math.Max(8f, dieSize * 0.16f);
             float diceX = playerHud.Left + (playerHud.Width - dieSize * 2f - dieGap) * 0.5f;
-            bool bottomCorner = slot is 0 or 3;
+            bool bottomCorner = slot is 2 or 3;
             float diceY = bottomCorner
                 ? playerHud.Top - dieSize - 7f
                 : playerHud.Bottom + 7f;
@@ -596,6 +798,12 @@ namespace CoreWebView2
 
         private void DrawPlayerCornerHud(Graphics g, CatanPlayerHudInfo hud, RectangleF rect)
         {
+            if (IsReplayView)
+            {
+                DrawReplayPlayerCornerHud(g, hud, rect);
+                return;
+            }
+
             Color pCol = GetPlayerDrawingColor(hud.PlayerId);
             Color bgCol = Color.FromArgb(232, pCol.R, pCol.G, pCol.B);
 
@@ -612,7 +820,8 @@ namespace CoreWebView2
             // Prominenter Rang oben mittig in Spielerfarbe auf heller Plakette
             float pillH = Math.Clamp(rect.Height * 0.34f, 22f, 28f);
             float pillW = Math.Min(rect.Width - 20f, pillH * 1.15f);
-            var pillRect = new RectangleF(rect.X + (rect.Width - pillW) * 0.5f, rect.Y + 5f, pillW, pillH);
+            float rankAndPointsWidth = pillW * 2f + 4f;
+            var pillRect = new RectangleF(rect.X + (rect.Width - rankAndPointsWidth) * 0.5f, rect.Y + 5f, pillW, pillH);
             using (var pillPath = CreateRoundedRect(pillRect, 6f))
             using (var pillBrush = new SolidBrush(Color.FromArgb(245, 245, 240)))
             using (var pillBorder = new Pen(Color.FromArgb(120, 0, 0, 0), 1f))
@@ -627,6 +836,17 @@ namespace CoreWebView2
             {
                 var sfCenter = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
                 g.DrawString($"{hud.Rank}.", rankFont, rankBrush, pillRect, sfCenter);
+            }
+
+            var victoryPointsRect = new RectangleF(pillRect.Right + 4f, pillRect.Y, pillW, pillH);
+            using (var pointsPath = CreateRoundedRect(victoryPointsRect, 6f))
+            using (var pointsBrush = new SolidBrush(Color.Black))
+            using (var pointsFont = new Font("Arial Black", rankFontSize, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var pointsTextBrush = new SolidBrush(Color.White))
+            {
+                g.FillPath(pointsBrush, pointsPath);
+                var sfCenter = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+                g.DrawString(hud.VictoryPoints.ToString(), pointsFont, pointsTextBrush, victoryPointsRect, sfCenter);
             }
 
             float sideBadgeW = Math.Max(28f, pillH * 1.35f);
@@ -697,11 +917,11 @@ namespace CoreWebView2
             float xWheat = xSheep + sq + pairGap;
             float xOre = xWheat + sq + groupGap;
 
-            DrawResSquare(g, xWood, centerY, sq, GetTerrainColor("Wood"), res[0]);
-            DrawResSquare(g, xClay, centerY, sq, GetTerrainColor("Clay"), res[1]);
-            DrawResSquare(g, xSheep, centerY, sq, GetTerrainColor("Sheep"), res[2]);
-            DrawResSquare(g, xWheat, centerY, sq, GetTerrainColor("Wheat"), res[3]);
-            DrawResSquare(g, xOre, centerY, sq, Color.FromArgb(165, 175, 185), res[4]);
+            DrawResSquare(g, xWood, centerY, sq, GetTerrainColor("Wood"), res[0], IsResourceHighlighted(hud.PlayerId, 0), _resourceHighlightsRed);
+            DrawResSquare(g, xClay, centerY, sq, GetTerrainColor("Clay"), res[1], IsResourceHighlighted(hud.PlayerId, 1), _resourceHighlightsRed);
+            DrawResSquare(g, xSheep, centerY, sq, GetTerrainColor("Sheep"), res[2], IsResourceHighlighted(hud.PlayerId, 2), _resourceHighlightsRed);
+            DrawResSquare(g, xWheat, centerY, sq, GetTerrainColor("Wheat"), res[3], IsResourceHighlighted(hud.PlayerId, 3), _resourceHighlightsRed);
+            DrawResSquare(g, xOre, centerY, sq, Color.FromArgb(165, 175, 185), res[4], IsResourceHighlighted(hud.PlayerId, 4), _resourceHighlightsRed);
 
             if (hud.PlayerId == MyPlayerId)
             {
@@ -714,13 +934,131 @@ namespace CoreWebView2
             }
         }
 
-        private static void DrawResSquare(Graphics g, float x, float centerY, float sq, Color resColor, int count)
+        private void DrawReplayPlayerCornerHud(Graphics g, CatanPlayerHudInfo hud, RectangleF rect)
+        {
+            Color pCol = GetPlayerDrawingColor(hud.PlayerId);
+            Color bgCol = Color.FromArgb(232, pCol.R, pCol.G, pCol.B);
+
+            using var path = CreateRoundedRect(rect, 10f);
+            using var bgBrush = new SolidBrush(bgCol);
+            Color borderColor = hud.IsCurrentPlayer
+                ? Color.FromArgb(255, 235, 70)
+                : Color.FromArgb(220, 20, 20, 20);
+            using var borderPen = new Pen(borderColor, hud.IsCurrentPlayer ? 5f : 1.8f);
+            g.FillPath(bgBrush, path);
+            g.DrawPath(borderPen, path);
+
+            float headerHeight = Math.Clamp(rect.Height * 0.17f, 21f, 27f);
+            float headerY = rect.Y + 7f;
+            float rankWidth = Math.Max(40f, headerHeight * 1.55f);
+            var rankRect = new RectangleF(rect.X + 8f, headerY, rankWidth, headerHeight);
+            using (var rankPath = CreateRoundedRect(rankRect, 5f))
+            using (var rankBackground = new SolidBrush(Color.FromArgb(245, 245, 240)))
+            using (var rankBorder = new Pen(Color.FromArgb(120, 0, 0, 0), 1f))
+            using (var rankFont = new Font("Arial Black", Math.Max(12f, headerHeight * 0.62f), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var rankText = new SolidBrush(pCol))
+            using (var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            {
+                g.FillPath(rankBackground, rankPath);
+                g.DrawPath(rankBorder, rankPath);
+                g.DrawString($"{hud.Rank}.", rankFont, rankText, rankRect, format);
+            }
+            _hudToolTipRegions.Add((rankRect, $"Aktueller Rang: {hud.Rank}."));
+
+            var pointsRect = new RectangleF(rankRect.Right + 4f, headerY, rankWidth, headerHeight);
+            using (var pointsPath = CreateRoundedRect(pointsRect, 5f))
+            using (var pointsBackground = new SolidBrush(Color.Black))
+            using (var pointsFont = new Font("Arial Black", Math.Max(12f, headerHeight * 0.62f), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var pointsText = new SolidBrush(Color.White))
+            using (var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            {
+                g.FillPath(pointsBackground, pointsPath);
+                g.DrawString(hud.VictoryPoints.ToString(), pointsFont, pointsText, pointsRect, format);
+            }
+            _hudToolTipRegions.Add((pointsRect, $"Öffentliche Siegpunkte: {hud.VictoryPoints}."));
+
+            int[] res = hud.Res != null && hud.Res.Length >= 5 ? hud.Res : new int[5];
+            float resourceSquare = Math.Clamp((rect.Width - 22f) / 5.9f, 15f, 24f);
+            float pairGap = Math.Max(2f, resourceSquare * 0.12f);
+            float groupGap = Math.Max(4f, resourceSquare * 0.32f);
+            float resourcesWidth = resourceSquare * 5f + pairGap * 2f + groupGap * 2f;
+            float resourcesX = rect.X + (rect.Width - resourcesWidth) * 0.5f;
+            float cardsSquare = Math.Clamp(rect.Width * 0.25f, 34f, 46f);
+            float cardsY = rect.Bottom - 8f - cardsSquare;
+            float resourcesCenterY = cardsY - 6f - resourceSquare * 0.5f;
+            float statusHeight = Math.Clamp(resourceSquare * 0.82f, 16f, 21f);
+            var cardsRect = new RectangleF(rect.X + 8f, cardsY, cardsSquare, cardsSquare);
+            using (var cardsBackground = new SolidBrush(Color.FromArgb(255, 235, 150)))
+            using (var cardsBorder = new Pen(Color.FromArgb(40, 35, 20), 2f))
+            using (var cardsFont = new Font("Arial Black", Math.Max(20f, cardsSquare * 0.68f), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var cardsText = new SolidBrush(Color.FromArgb(25, 25, 25)))
+            using (var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            {
+                g.FillRectangle(cardsBackground, cardsRect);
+                g.DrawRectangle(cardsBorder, cardsRect.X, cardsRect.Y, cardsRect.Width, cardsRect.Height);
+                g.DrawString(hud.TotalCards.ToString(), cardsFont, cardsText, cardsRect, format);
+            }
+            _hudToolTipRegions.Add((cardsRect, $"Karten auf der Hand insgesamt: {hud.TotalCards}."));
+
+            int unknownCards = Math.Max(0, hud.TotalCards - res.Sum());
+            float uncertaintyY = cardsY + (cardsSquare - statusHeight) * 0.5f;
+            var uncertaintyRect = new RectangleF(rect.Right - resourceSquare * 2f - 8f, uncertaintyY, resourceSquare * 2f, statusHeight);
+            using (var uncertaintyBackground = new SolidBrush(Color.FromArgb(245, 250, 225, 225)))
+            using (var uncertaintyBorder = new Pen(Color.FromArgb(190, 25, 25), 1.2f))
+            using (var uncertaintyFont = new Font("Consolas", Math.Max(10f, statusHeight * 0.62f), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var uncertaintyText = new SolidBrush(Color.FromArgb(150, 20, 20)))
+            using (var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            {
+                g.FillRectangle(uncertaintyBackground, uncertaintyRect);
+                g.DrawRectangle(uncertaintyBorder, uncertaintyRect.X, uncertaintyRect.Y, uncertaintyRect.Width, uncertaintyRect.Height);
+                g.DrawString($"-{unknownCards}", uncertaintyFont, uncertaintyText, uncertaintyRect, format);
+            }
+            _hudToolTipRegions.Add((uncertaintyRect, $"Unsicherheit: {unknownCards} Handkarte(n) ohne eindeutig bekannte Ressource."));
+
+            float centerY = resourcesCenterY;
+            float xWood = resourcesX;
+            float xClay = xWood + resourceSquare + pairGap;
+            float xSheep = xClay + resourceSquare + groupGap;
+            float xWheat = xSheep + resourceSquare + pairGap;
+            float xOre = xWheat + resourceSquare + groupGap;
+            DrawResSquare(g, xWood, centerY, resourceSquare, GetTerrainColor("Wood"), res[0], IsResourceHighlighted(hud.PlayerId, 0), _resourceHighlightsRed);
+            DrawResSquare(g, xClay, centerY, resourceSquare, GetTerrainColor("Clay"), res[1], IsResourceHighlighted(hud.PlayerId, 1), _resourceHighlightsRed);
+            DrawResSquare(g, xSheep, centerY, resourceSquare, GetTerrainColor("Sheep"), res[2], IsResourceHighlighted(hud.PlayerId, 2), _resourceHighlightsRed);
+            DrawResSquare(g, xWheat, centerY, resourceSquare, GetTerrainColor("Wheat"), res[3], IsResourceHighlighted(hud.PlayerId, 3), _resourceHighlightsRed);
+            DrawResSquare(g, xOre, centerY, resourceSquare, Color.FromArgb(165, 175, 185), res[4], IsResourceHighlighted(hud.PlayerId, 4), _resourceHighlightsRed);
+
+            if (hud.PlayerId == MyPlayerId)
+            {
+                float halfSquare = resourceSquare * 0.5f;
+                _ownResSquareRects[0] = new RectangleF(xWood, centerY - halfSquare, resourceSquare, resourceSquare);
+                _ownResSquareRects[1] = new RectangleF(xClay, centerY - halfSquare, resourceSquare, resourceSquare);
+                _ownResSquareRects[2] = new RectangleF(xSheep, centerY - halfSquare, resourceSquare, resourceSquare);
+                _ownResSquareRects[3] = new RectangleF(xWheat, centerY - halfSquare, resourceSquare, resourceSquare);
+                _ownResSquareRects[4] = new RectangleF(xOre, centerY - halfSquare, resourceSquare, resourceSquare);
+            }
+        }
+
+        private static void DrawResSquare(Graphics g, float x, float centerY, float sq, Color resColor, int count, bool highlighted, bool blinkRed)
         {
             var sqRect = new RectangleF(x, centerY - sq * 0.5f, sq, sq);
             using var fill = new SolidBrush(resColor);
             using var border = new Pen(Color.Black, 1.3f);
             g.FillRectangle(fill, sqRect);
             g.DrawRectangle(border, sqRect.X, sqRect.Y, sqRect.Width, sqRect.Height);
+            if (highlighted)
+            {
+                using var highlightPen = new Pen(Color.White, 4.8f);
+                using var blinkingPen = new Pen(blinkRed ? Color.Red : Color.White, 4.8f);
+                float padding = 3f;
+                var highlightRect = new RectangleF(
+                    sqRect.X - padding,
+                    sqRect.Y - padding,
+                    sqRect.Width + padding * 2f,
+                    sqRect.Height + padding * 2f);
+                g.DrawRectangle(highlightPen, highlightRect.X, highlightRect.Y, highlightRect.Width, highlightRect.Height);
+                g.DrawLine(blinkingPen, highlightRect.Left, highlightRect.Top, highlightRect.Right, highlightRect.Top);
+                g.DrawLine(blinkingPen, highlightRect.Left, highlightRect.Bottom, highlightRect.Right, highlightRect.Bottom);
+            }
 
             bool lightSq = (resColor.R * 0.299 + resColor.G * 0.587 + resColor.B * 0.114) > 148;
             Color txtCol = lightSq ? Color.Black : Color.White;
@@ -826,7 +1164,7 @@ namespace CoreWebView2
             g.DrawString(label, font, textBrush, hx, hy + 0.5f, sf);
         }
 
-        private void DrawNumberChit(Graphics g, float cx, float cy, int number, float radius)
+        private void DrawNumberChit(Graphics g, float cx, float cy, int number, float radius, bool highlighted, bool blinkRed)
         {
             int strength = 6 - Math.Abs(7 - number);
             float circleFactor = strength switch
@@ -865,6 +1203,28 @@ namespace CoreWebView2
 
             var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
             g.DrawString(number.ToString(), font, textBrush, cx, cy + 0.5f, sf);
+
+            if (highlighted)
+            {
+                float lineY = chitRadius * 0.55f;
+                float lineHalfWidth = chitRadius * 0.55f;
+                float lineWidth = Math.Max(2.4f, scale * 3.5f);
+                using var outlinePen = new Pen(Color.White, lineWidth + 2f)
+                {
+                    StartCap = LineCap.Round,
+                    EndCap = LineCap.Round
+                };
+                using var blinkingPen = new Pen(blinkRed ? Color.Red : Color.White, lineWidth)
+                {
+                    StartCap = LineCap.Round,
+                    EndCap = LineCap.Round
+                };
+
+                g.DrawLine(outlinePen, cx - lineHalfWidth, cy - lineY, cx + lineHalfWidth, cy - lineY);
+                g.DrawLine(outlinePen, cx - lineHalfWidth, cy + lineY, cx + lineHalfWidth, cy + lineY);
+                g.DrawLine(blinkingPen, cx - lineHalfWidth, cy - lineY, cx + lineHalfWidth, cy - lineY);
+                g.DrawLine(blinkingPen, cx - lineHalfWidth, cy + lineY, cx + lineHalfWidth, cy + lineY);
+            }
         }
 
         private void DrawRobber(Graphics g, float cx, float cy, float radius)

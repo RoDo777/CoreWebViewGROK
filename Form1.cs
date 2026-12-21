@@ -49,6 +49,8 @@ namespace CoreWebView2
             public double Elo = 0;
             public double EloDelta = double.NaN;
             public bool IsBot = false;
+            public string UserId = "";
+            public bool HasLeftGame;
             public int[] Res = new int[5]; // 0=Holz, 1=Lehm, 2=Schaf, 3=Weiz, 4=Erz
             public int TotalCards = 0;
             public int UnknownGained = 0;
@@ -71,9 +73,13 @@ namespace CoreWebView2
             public string Label = "";
         }
 
+        private const int TurnDurationSeconds = 80;
+
         private readonly Dictionary<int, PlayerTrack> _players = new();
         private readonly Dictionary<string, BuildingRecord> _buildingRecords = new();
         private readonly Dictionary<string, (int prefColor, int altColor, double elo)> _pendingColorPrefs = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> _pendingPlayerUserIds = new(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _pendingMatchLeaveUserIds = new(StringComparer.OrdinalIgnoreCase);
         private readonly List<string> _lastOrderedNames = new();
         private readonly HashSet<string> _processedActionKeys = new();
 
@@ -96,13 +102,6 @@ namespace CoreWebView2
         private System.Windows.Forms.Timer? _turnTimer;
         private DateTime _turnDeadlineUtc = DateTime.MinValue;
         private int _lastDrawnCountdown = -1;
-        private int _ownTurnSeconds = 90;
-        private int _startTurnSeconds = 90;
-        private bool _ownTurnSecondsFromMatch;
-        private string _matchExpansion = "";
-        private readonly Dictionary<string, int> _defaultTurnSeconds = new();
-        private readonly Dictionary<string, int> _startTurnSecondsByExpansion = new();
-
         private readonly string _logFile = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, $"catan_log_{DateTime.Now:yyyyMMdd_HHmmss}.txt");
         private readonly object _fileLock = new object();
         private readonly StringBuilder _actionDump = new StringBuilder();
@@ -172,7 +171,7 @@ namespace CoreWebView2
 
             _boardView.OwnResourceAdjusted += OnOwnResourceAdjusted;
 
-            _moveBoard = new CatanBoardControl { Visible = false };
+            _moveBoard = new CatanBoardControl { Visible = false, IsReplayView = true };
             this.Controls.Add(_moveBoard);
             _moveBoard.OwnResourceAdjusted += OnOwnResourceAdjusted;
 
@@ -221,11 +220,27 @@ namespace CoreWebView2
             if (_replayOnStart)
             {
                 string report = ReplayLatestLog(_replayLogPath);
+                string resultFileName = "replay_result.txt";
+                const string logPrefix = "catan_log_";
+                if (!string.IsNullOrWhiteSpace(_replayLogPathUsed))
+                {
+                    string logBaseName = Path.GetFileNameWithoutExtension(_replayLogPathUsed);
+                    if (logBaseName.StartsWith(logPrefix, StringComparison.OrdinalIgnoreCase))
+                        resultFileName = $"replay_result_{logBaseName.Substring(logPrefix.Length)}.txt";
+                }
+
                 try
                 {
-                    File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "replay_result.txt"), report);
+                    File.WriteAllText(Path.Combine(AppContext.BaseDirectory, resultFileName), report);
                 }
-                catch { }
+                catch (IOException ex)
+                {
+                    SetReplayStatus($"Replay-Ergebnis konnte nicht gespeichert werden: {ex.Message}");
+                }
+                catch (UnauthorizedAccessException ex)
+                {
+                    SetReplayStatus($"Replay-Ergebnis konnte nicht gespeichert werden: {ex.Message}");
+                }
             }
 
             string webViewUserDataFolder = Path.Combine(
@@ -509,7 +524,10 @@ namespace CoreWebView2
 
             if (clientW < 400 || clientH < 300) return;
 
-            int leftW = (int)(clientW * 0.65);
+            int desiredLeftWidth = (int)(clientW * (2f / 3f)) - margin;
+            int minimumRightWidth = Math.Min(400, Math.Max(240, clientW / 3));
+            int maximumLeftWidth = Math.Max(0, clientW - minimumRightWidth - margin * 2);
+            int leftW = Math.Min(desiredLeftWidth, maximumLeftWidth);
             int rightX = leftW + margin;
             int rightW = clientW - rightX - margin;
             int transportH = _moveViewVisible ? 36 : 0;
@@ -529,11 +547,14 @@ namespace CoreWebView2
                 if (_btnZoomIn != null) _btnZoomIn.Location = new Point(zoomX + 82, footerY);
             }
 
-            int boardH = (int)((clientH - margin * 2) * 0.45);
+            int barH = 30;
+            int minimumProtocolHeight = 120;
+            int maximumBoardHeight = clientH - margin * 4 - barH - minimumProtocolHeight;
+            int preferredBoardHeight = (int)((clientH - margin * 2) * 0.62f);
+            int boardH = Math.Min(preferredBoardHeight, maximumBoardHeight);
             _boardView.Bounds = new Rectangle(rightX, margin, rightW, boardH);
 
             int barY = _boardView.Bottom + margin;
-            int barH = 30;
             int btnCopyW = 118;
             int btnDumpW = 88;
             int btnSyncW = 50;
@@ -548,7 +569,7 @@ namespace CoreWebView2
             _lblQuickStatus.Bounds = new Rectangle(rightX, barY, Math.Max(60, statusRight - rightX - 6), barH);
 
             int protoY = barY + barH + margin;
-            int protoH = Math.Max(120, clientH - protoY - margin);
+            int protoH = clientH - protoY - margin;
             _txtProtocol.Bounds = new Rectangle(rightX, protoY, rightW, protoH);
         }
 
@@ -617,8 +638,10 @@ namespace CoreWebView2
             var oldNames = keepNames ? _players.ToDictionary(kv => kv.Key, kv => kv.Value.Name) : new Dictionary<int, string>();
             var oldElos = keepNames ? _players.ToDictionary(kv => kv.Key, kv => kv.Value.Elo) : new Dictionary<int, double>();
             var oldBots = keepNames ? _players.ToDictionary(kv => kv.Key, kv => kv.Value.IsBot) : new Dictionary<int, bool>();
+            var oldUserIds = keepNames ? _players.ToDictionary(kv => kv.Key, kv => kv.Value.UserId) : new Dictionary<int, string>();
 
             _players.Clear();
+            _pendingMatchLeaveUserIds.Clear();
             int count = oldNames.Count >= 3 ? oldNames.Count : 4;
             for (int i = 0; i < count; i++)
             {
@@ -627,7 +650,8 @@ namespace CoreWebView2
                     Index = i,
                     Name = oldNames.TryGetValue(i, out var n) && !string.IsNullOrWhiteSpace(n) ? n : $"Sp.{i}",
                     Elo = oldElos.TryGetValue(i, out var elo) ? elo : 0,
-                    IsBot = oldBots.TryGetValue(i, out var b) && b
+                    IsBot = oldBots.TryGetValue(i, out var b) && b,
+                    UserId = oldUserIds.TryGetValue(i, out var userId) ? userId : ""
                 };
             }
 
@@ -651,22 +675,17 @@ namespace CoreWebView2
             _lastDice2 = 0;
             _lastDicePlayerId = -1;
             _activeTradeOffer = "";
-            _ownTurnSecondsFromMatch = false;
-            _ownTurnSeconds = 90;
-            _startTurnSeconds = 90;
-            _matchExpansion = "";
-            ApplyExpansionTurnTimers();
             StopMyTurnTimer();
         }
 
-        private void StartMyTurnTimer(int seconds = 0)
+        private void StartMyTurnTimer()
         {
-            if (seconds <= 0) seconds = _ownTurnSeconds;
-            _turnDeadlineUtc = DateTime.UtcNow.AddSeconds(seconds);
-            _lastDrawnCountdown = seconds;
+            _turnDeadlineUtc = DateTime.UtcNow.AddSeconds(TurnDurationSeconds);
+            _lastDrawnCountdown = TurnDurationSeconds;
             if (_boardView != null)
             {
-                _boardView.TurnCountdownSeconds = seconds;
+                _boardView.TurnCountdownSeconds = TurnDurationSeconds;
+                _boardView.TurnCountdownPlayerId = _activePlayerIndex;
                 _boardView.TurnCountdownVisible = true;
                 _boardView.Invalidate();
             }
@@ -678,9 +697,10 @@ namespace CoreWebView2
             _turnTimer?.Stop();
             _turnDeadlineUtc = DateTime.MinValue;
             _lastDrawnCountdown = -1;
-            if (_boardView != null && _boardView.TurnCountdownSeconds >= 0)
+            if (_boardView != null)
             {
                 _boardView.TurnCountdownSeconds = -1;
+                _boardView.TurnCountdownPlayerId = -1;
                 _boardView.TurnCountdownVisible = true;
                 _boardView.Invalidate();
             }
@@ -908,16 +928,25 @@ namespace CoreWebView2
                 (_largestArmyHolder == p.Index ? 2 : 0) +
                 (p.Index == _myPlayerIndex ? p.OwnDevCards.Count(c => c == "Siegpunkt") : 0);
 
+            int VisibleVp(PlayerTrack p) =>
+                p.SettlementsCount + (p.CitiesCount * 2) +
+                (_longestRoadHolder == p.Index ? 2 : 0) +
+                (_largestArmyHolder == p.Index ? 2 : 0);
+
+            int activePlayerCount = ordered.Count(p => !p.HasLeftGame);
             var huds = new List<CatanPlayerHudInfo>(ordered.Count);
             foreach (var p in ordered)
             {
                 int myVp = EffectiveVp(p);
                 // Standard Competition Ranking: z. B. 1., 2., 2., 4.
-                int rank = ordered.Count(other => EffectiveVp(other) > myVp) + 1;
+                int rank = p.HasLeftGame
+                    ? activePlayerCount + 1
+                    : ordered.Count(other => !other.HasLeftGame && EffectiveVp(other) > myVp) + 1;
                 huds.Add(new CatanPlayerHudInfo
                 {
                     PlayerId = p.Index,
                     Rank = rank,
+                    VictoryPoints = VisibleVp(p),
                     IsCurrentPlayer = p.Index == _activePlayerIndex,
                     Res = (int[])p.Res.Clone(),
                     HandUncertain = p.HandUncertain,

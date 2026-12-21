@@ -16,7 +16,7 @@ namespace CoreWebView2
             targetX = 0;
             targetY = 0;
 
-            for (int i = bytes.Length - 30; i >= 0; i--)
+            for (int i = 0; i <= bytes.Length - 30; i++)
             {
                 if (bytes[i] == 0x0C && bytes[i + 1] == 0x00 && (bytes[i + 2] == 0x02 || bytes[i + 2] == 0x03) &&
                     bytes[i + 3] == 0x08 && bytes[i + 4] == 0x00 && bytes[i + 5] == 0x01 &&
@@ -369,7 +369,7 @@ namespace CoreWebView2
                 string dedupKey = $"{actionId}:{ownerIndex}:{uniqueId}:{(bytes.Length > 24 ? BitConverter.ToString(bytes, bytes.Length - 8, 8) : bytes.Length)}";
 
                 string actName = Enum.IsDefined(typeof(CatanGameActionId), actionId) ? ((CatanGameActionId)actionId).ToString() : $"#{actionId}";
-                int maxTail = (actionId == 500 || actionId == 502 || actionId == 5) ? 300 : 96;
+                int maxTail = (actionId == 500 || actionId == 502 || actionId == 5) ? 300 : 194;
                 int tailLen = Math.Min(maxTail, bytes.Length);
 
                 string hexTail = BitConverter.ToString(bytes, bytes.Length - tailLen, tailLen);
@@ -394,14 +394,24 @@ namespace CoreWebView2
                                 {
                                     if (_processedActionKeys.Add(dedupKey))
                                     {
-                                        if (ownerIndex >= 0) _activePlayerIndex = ownerIndex;
+                                        if (ownerIndex >= 0)
+                                        {
+                                            bool activePlayerChanged = _activePlayerIndex != ownerIndex;
+                                            if (activePlayerChanged)
+                                                ClearResourceChangeHighlights();
+                                            _activePlayerIndex = ownerIndex;
+                                            if (activePlayerChanged && IsLiveTraffic(source))
+                                                StartMyTurnTimer();
+                                        }
                                         _activeTradeOffer = "";
                                         _lastDice1 = d1;
                                         _lastDice2 = d2;
                                         _lastDicePlayerId = ownerIndex;
                                         _lastDiceText = $"{d1}+{d2}={rollSum}";
+                                        if (IsLiveTraffic(source))
+                                            _boardView?.SetDiceNumberHighlight(rollSum);
+                                        _moveBoard?.SetDiceNumberHighlight(rollSum);
                                         _lastActionHint = $"{GetShortPlayerLabel(ownerIndex)} Wurf {_lastDiceText}";
-                                        if (IsLiveTraffic(source) && ownerIndex == _myPlayerIndex) StopMyTurnTimer();
                                         DistributeDiceIncome(rollSum);
                                         UpdateProtocolPreview(force: true);
                                     }
@@ -436,10 +446,31 @@ namespace CoreWebView2
             }
         }
 
+        private void ClearResourceChangeHighlights()
+        {
+            _boardView?.ClearResourceChangeHighlights();
+            _moveBoard?.ClearResourceChangeHighlights();
+        }
+
+        private static bool IsTradeAction(int actionId) =>
+            Enum.GetName(typeof(CatanGameActionId), actionId)?
+                .Contains("Trade", StringComparison.OrdinalIgnoreCase) == true;
+
         private void ApplyDecodedGameActionOnUi(int actionId, int ownerIndex, string source, byte[] bytes)
         {
-            if (ownerIndex >= 0 && actionId != (int)CatanGameActionId.Base_Robber_HandOverResourcesToRobber)
+            if (ownerIndex >= 0 &&
+                !IsTradeAction(actionId) &&
+                actionId != (int)CatanGameActionId.Base_Robber_HandOverResourcesToRobber &&
+                actionId != (int)CatanGameActionId.Base_EndTurn &&
+                actionId != (int)CatanGameActionId.Base_StartPhase_BuildRoad)
+            {
+                bool activePlayerChanged = _activePlayerIndex != ownerIndex;
+                if (activePlayerChanged)
+                    ClearResourceChangeHighlights();
                 _activePlayerIndex = ownerIndex;
+                if (activePlayerChanged && IsLiveTraffic(source))
+                    StartMyTurnTimer();
+            }
 
             var player = GetOrCreatePlayer(ownerIndex);
 
@@ -550,7 +581,7 @@ namespace CoreWebView2
                             _lastActionHint = $"{GetShortPlayerLabel(ownerIndex)} Straße {rLabel}";
 
                             // Exakte Schlangen-Reihenfolge der Gruendungsphase fuer den Zug-Countdown
-                            if (IsLiveTraffic(source) && actionId == (int)CatanGameActionId.Base_StartPhase_BuildRoad && _players.Count >= 3)
+                            if (actionId == (int)CatanGameActionId.Base_StartPhase_BuildRoad && _players.Count >= 2)
                             {
                                 int n = _players.Count;
                                 int nextPlayer;
@@ -565,8 +596,11 @@ namespace CoreWebView2
                                     nextPlayer = allSecondDone ? ownerIndex : (ownerIndex - 1 + n) % n;
                                 }
 
-                                if (nextPlayer == _myPlayerIndex) StartMyTurnTimer(_startTurnSeconds);
-                                else if (ownerIndex == _myPlayerIndex) StopMyTurnTimer();
+                                if (_activePlayerIndex != nextPlayer)
+                                    ClearResourceChangeHighlights();
+                                _activePlayerIndex = nextPlayer;
+                                if (IsLiveTraffic(source))
+                                    StartMyTurnTimer();
                             }
                         }
                     }
@@ -706,12 +740,18 @@ namespace CoreWebView2
 
                 case (int)CatanGameActionId.Base_EndTurn:
                     _activeTradeOffer = "";
-                    if (_players.Count > 0 && ownerIndex >= 0) _activePlayerIndex = (ownerIndex + 1) % _players.Count;
+                    if (_players.Count > 0 && ownerIndex >= 0)
+                    {
+                        int nextPlayer = (ownerIndex + 1) % _players.Count;
+                        if (_activePlayerIndex != nextPlayer)
+                            ClearResourceChangeHighlights();
+                        _activePlayerIndex = nextPlayer;
+                    }
                     _lastActionHint = $"{GetShortPlayerLabel(ownerIndex)} Zugende";
                     if (IsLiveTraffic(source))
                     {
-                        if (_activePlayerIndex == _myPlayerIndex && _myPlayerIndex >= 0) StartMyTurnTimer(_ownTurnSeconds);
-                        else if (ownerIndex == _myPlayerIndex) StopMyTurnTimer();
+                        if (_activePlayerIndex >= 0) StartMyTurnTimer();
+                        else StopMyTurnTimer();
                     }
                     break;
             }

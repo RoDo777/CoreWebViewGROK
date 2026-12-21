@@ -15,6 +15,7 @@ namespace CoreWebView2
         private ReplayMatch? _loadedReplay;
         private List<(string Base64, int Owner)> _replayActions = new();
         private int _replayCursor;
+        private string? _replayLogPathUsed;
 
         private sealed class ReplayMatch
         {
@@ -38,6 +39,7 @@ namespace CoreWebView2
             string? path = !string.IsNullOrWhiteSpace(explicitPath) && File.Exists(explicitPath)
                 ? explicitPath
                 : FindLatestLogFile();
+            _replayLogPathUsed = path;
             if (path == null)
             {
                 SetReplayStatus("Keine Logdatei gefunden");
@@ -76,6 +78,7 @@ namespace CoreWebView2
                 }
                 string report = sb.ToString().TrimEnd();
                 SetReplayStatus($"Nachspiel: {buildings} Gebäude, {roads} Straßen, {actions.Count} Aktionen");
+                ShowReplayStep(0);
                 return report;
             }
             catch (Exception ex)
@@ -182,10 +185,12 @@ namespace CoreWebView2
             try
             {
                 ApplyReplaySetup(_loadedReplay);
+                SyncBoardPlayerHuds();
                 for (int i = 0; i < target; i++)
                 {
                     var (base64, owner) = _replayActions[i];
                     TryDecodeGameAction(base64, owner, out _, "REPLAY");
+                    SyncBoardPlayerHuds();
                 }
                 _replayCursor = target;
             }
@@ -235,8 +240,10 @@ namespace CoreWebView2
             _moveBoard.MyPlayerId = _boardView.MyPlayerId;
             _moveBoard.ReplayDice1 = _lastDice1;
             _moveBoard.ReplayDice2 = _lastDice2;
-            _moveBoard.ReplayDicePlayerId = _lastDicePlayerId;
+            _moveBoard.ReplayDicePlayerId = _lastDicePlayerId == _activePlayerIndex ? _lastDicePlayerId : -1;
+            _moveBoard.SetDiceNumberHighlight(_lastDice1 + _lastDice2);
             _moveBoard.TurnCountdownSeconds = -1;
+            _moveBoard.TurnCountdownPlayerId = -1;
             _moveBoard.TurnCountdownVisible = false;
         }
 

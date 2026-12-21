@@ -75,7 +75,10 @@ namespace CoreWebView2
                 // Regex-Fallback fuer beliebig tief maskiertes JSON
                 if (string.IsNullOrEmpty(base64))
                 {
-                    var gasMatch = Regex.Match(postData, @"\\*""gameActionState\\*""\s*:\s*\\*""([A-Za-z0-9+/=\\]+)\\*""");
+                    var gasMatch = Regex.Match(
+                        postData,
+                        @"\\*""(?:gameActionState|GAME_ACTION_STATE)\\*""\s*:\s*\\*""([A-Za-z0-9+/=\\]+)\\*""",
+                        RegexOptions.IgnoreCase);
                     if (gasMatch.Success) base64 = gasMatch.Groups[1].Value.Replace("\\/", "/");
                 }
                 if (actionOwner < 0)
@@ -110,7 +113,10 @@ namespace CoreWebView2
             if (el.ValueKind == JsonValueKind.String)
             {
                 string s = el.GetString() ?? "";
-                if ((s.StartsWith("{") || s.StartsWith("[")) && s.Contains("gameActionState"))
+                bool containsActionState =
+                    s.IndexOf("gameActionState", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    s.IndexOf("GAME_ACTION_STATE", StringComparison.OrdinalIgnoreCase) >= 0;
+                if ((s.StartsWith("{") || s.StartsWith("[")) && containsActionState)
                 {
                     try
                     {
@@ -134,19 +140,33 @@ namespace CoreWebView2
                 if (actionOwner < 0 && TryReadInt(el, "ACTION_OWNER_INDEX", out int ao))
                     actionOwner = ao;
 
-                if (string.IsNullOrEmpty(base64) &&
-                    el.TryGetProperty("gameActionState", out var gasElem) &&
-                    gasElem.ValueKind == JsonValueKind.String)
-                {
-                    string b = gasElem.GetString() ?? "";
-                    if (!string.IsNullOrEmpty(b)) base64 = b;
-                }
+                if (string.IsNullOrEmpty(base64))
+                    TryGetGameActionState(el, out base64);
 
                 foreach (var prop in el.EnumerateObject())
                 {
                     FindActionFieldsRecursive(prop.Value, ref base64, ref actionOwner);
                 }
             }
+        }
+
+        private static bool TryGetGameActionState(JsonElement element, out string base64)
+        {
+            base64 = string.Empty;
+            if (element.ValueKind != JsonValueKind.Object) return false;
+
+            foreach (var property in element.EnumerateObject())
+            {
+                if (!property.Name.Equals("gameActionState", StringComparison.OrdinalIgnoreCase) &&
+                    !property.Name.Equals("GAME_ACTION_STATE", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (property.Value.ValueKind != JsonValueKind.String) return false;
+                base64 = property.Value.GetString() ?? string.Empty;
+                return !string.IsNullOrEmpty(base64);
+            }
+
+            return false;
         }
 
         private async void CoreWebView2_WebResourceResponseReceived(object? sender, CoreWebView2WebResourceResponseReceivedEventArgs e)
@@ -163,6 +183,8 @@ namespace CoreWebView2
                 using var reader = new System.IO.StreamReader(stream);
                 string body = await reader.ReadToEndAsync();
                 if (string.IsNullOrWhiteSpace(body)) return;
+
+                CapturePlayerUserIds(body);
 
                 if (uri.Contains("GAME_GET_GAMESTATE_AND_ACTIONS_V3"))
                 {
@@ -182,7 +204,6 @@ namespace CoreWebView2
                     {
                         ApplyMatchSeed(httpSeed, "SEED-HTTP");
                     }
-                    CaptureTurnTimers(body);
                     CapturePlayerColorPrefs(body);
                     if (TryExtractColorSeed(body, out int httpColorSeed) && httpColorSeed != _currentColorSeed)
                     {
@@ -210,6 +231,7 @@ namespace CoreWebView2
                     string rawText = pd.GetString() ?? "";
                     if (!string.IsNullOrEmpty(rawText))
                     {
+                        CapturePlayerUserIds(rawText);
                         ParseMessage(rawText);
                     }
                 }
@@ -221,10 +243,10 @@ namespace CoreWebView2
         {
             try
             {
-                CaptureTurnTimers(text);
                 CapturePlayerColorPrefs(text);
                 using var doc = JsonDocument.Parse(text);
                 var root = doc.RootElement;
+                HandleMatchPresenceEvent(root);
                 if (root.TryGetProperty("notifications", out var notifWrap) &&
                     notifWrap.TryGetProperty("notifications", out var notifs) &&
                     notifs.ValueKind == JsonValueKind.Array)
@@ -243,6 +265,134 @@ namespace CoreWebView2
                 }
             }
             catch { }
+        }
+
+        private void CapturePlayerUserIds(string json)
+        {
+            if (string.IsNullOrWhiteSpace(json)) return;
+
+            var identities = new List<(string Name, string UserId)>();
+            try
+            {
+                using var doc = JsonDocument.Parse(json);
+                CollectPlayerUserIds(doc.RootElement, identities);
+            }
+            catch (JsonException)
+            {
+                return;
+            }
+
+            if (identities.Count == 0 || IsDisposed || !IsHandleCreated) return;
+            BeginInvoke((Action)(() =>
+            {
+                bool changed = false;
+                foreach (var (name, userId) in identities)
+                {
+                    _pendingPlayerUserIds[name] = userId;
+                    var player = _players.Values.FirstOrDefault(p =>
+                        p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+                    if (player == null) continue;
+
+                    player.UserId = userId;
+                    if (_pendingMatchLeaveUserIds.Contains(userId) && !player.HasLeftGame)
+                    {
+                        player.HasLeftGame = true;
+                        changed = true;
+                    }
+                }
+
+                if (changed) UpdateProtocolPreview(force: true);
+            }));
+        }
+
+        private static void CollectPlayerUserIds(JsonElement element, List<(string Name, string UserId)> identities)
+        {
+            if (element.ValueKind == JsonValueKind.Object)
+            {
+                string name = TryReadString(element, "displayName", "playerName", "name", "userName");
+                string userId = TryReadString(element, "userId", "user_id");
+                if (!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(userId))
+                    identities.Add((name, userId));
+
+                foreach (var property in element.EnumerateObject())
+                    CollectPlayerUserIds(property.Value, identities);
+            }
+            else if (element.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in element.EnumerateArray())
+                    CollectPlayerUserIds(item, identities);
+            }
+            else if (element.ValueKind == JsonValueKind.String)
+            {
+                string text = element.GetString() ?? "";
+                if (text.Length > 2 && (text[0] == '{' || text[0] == '['))
+                {
+                    try
+                    {
+                        using var inner = JsonDocument.Parse(text);
+                        CollectPlayerUserIds(inner.RootElement, identities);
+                    }
+                    catch (JsonException)
+                    {
+                    }
+                }
+            }
+        }
+
+        private void HandleMatchPresenceEvent(JsonElement root)
+        {
+            if (!root.TryGetProperty("match_presence_event", out var presence) ||
+                presence.ValueKind != JsonValueKind.Object)
+                return;
+
+            var departedUserIds = ReadPresenceUserIds(presence, "leaves");
+            var joinedUserIds = ReadPresenceUserIds(presence, "joins");
+            if (departedUserIds.Count == 0 && joinedUserIds.Count == 0) return;
+            if (IsDisposed || !IsHandleCreated) return;
+
+            BeginInvoke((Action)(() =>
+            {
+                bool changed = false;
+                foreach (string userId in departedUserIds)
+                {
+                    _pendingMatchLeaveUserIds.Add(userId);
+                    var player = _players.Values.FirstOrDefault(p =>
+                        p.UserId.Equals(userId, StringComparison.OrdinalIgnoreCase));
+                    if (player == null || player.HasLeftGame) continue;
+
+                    player.HasLeftGame = true;
+                    changed = true;
+                    AppendActionDumpLine($"[MATCH-LEAVE] Spieler {player.Index} ({player.Name}) auf letzten Platz gesetzt");
+                }
+
+                foreach (string userId in joinedUserIds)
+                {
+                    _pendingMatchLeaveUserIds.Remove(userId);
+                    var player = _players.Values.FirstOrDefault(p =>
+                        p.UserId.Equals(userId, StringComparison.OrdinalIgnoreCase));
+                    if (player == null || !player.HasLeftGame) continue;
+
+                    player.HasLeftGame = false;
+                    changed = true;
+                    AppendActionDumpLine($"[MATCH-JOIN] Spieler {player.Index} ({player.Name}) wieder aktiv");
+                }
+
+                if (changed) UpdateProtocolPreview(force: true);
+            }));
+        }
+
+        private static List<string> ReadPresenceUserIds(JsonElement presence, string propertyName)
+        {
+            var userIds = new List<string>();
+            if (!presence.TryGetProperty(propertyName, out var presences) || presences.ValueKind != JsonValueKind.Array)
+                return userIds;
+
+            foreach (var item in presences.EnumerateArray())
+            {
+                string userId = TryReadString(item, "user_id", "userId");
+                if (!string.IsNullOrWhiteSpace(userId)) userIds.Add(userId);
+            }
+            return userIds;
         }
 
         private static bool TryExtractSeed(string text, out int seed)
@@ -291,111 +441,6 @@ namespace CoreWebView2
             return false;
         }
 
-        private void CaptureTurnTimers(string json)
-        {
-            if (string.IsNullOrEmpty(json)) return;
-            if (json.IndexOf("turnTime", StringComparison.OrdinalIgnoreCase) < 0 &&
-                json.IndexOf("turntimers", StringComparison.OrdinalIgnoreCase) < 0)
-                return;
-
-            try
-            {
-                using var doc = JsonDocument.Parse(json);
-                CaptureTurnTimers(doc.RootElement);
-            }
-            catch { }
-        }
-
-        private void CaptureTurnTimers(JsonElement el)
-        {
-            if (el.ValueKind == JsonValueKind.Object)
-            {
-                if (el.TryGetProperty("gameInfo", out var gameInfo) && gameInfo.ValueKind == JsonValueKind.Object)
-                    ApplyMatchTurnTimers(gameInfo);
-
-                if (el.TryGetProperty("turntimers", out var catalog) && catalog.ValueKind == JsonValueKind.Object)
-                    RememberTurnTimerCatalog(catalog);
-
-                foreach (var prop in el.EnumerateObject())
-                    CaptureTurnTimers(prop.Value);
-            }
-            else if (el.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var item in el.EnumerateArray())
-                    CaptureTurnTimers(item);
-            }
-            else if (el.ValueKind == JsonValueKind.String)
-            {
-                string text = el.GetString() ?? "";
-                if (text.Length > 2 && text[0] == '{' &&
-                    (text.IndexOf("turnTime", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                     text.IndexOf("turntimers", StringComparison.OrdinalIgnoreCase) >= 0))
-                {
-                    CaptureTurnTimers(text);
-                }
-            }
-        }
-
-        private void ApplyMatchTurnTimers(JsonElement gameInfo)
-        {
-            if (gameInfo.TryGetProperty("expansions", out var expansions) && expansions.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var item in expansions.EnumerateArray())
-                {
-                    if (item.ValueKind != JsonValueKind.String) continue;
-                    string name = item.GetString() ?? "";
-                    if (string.IsNullOrWhiteSpace(name)) continue;
-                    _matchExpansion = name;
-                    break;
-                }
-            }
-
-            if (TryReadInt(gameInfo, "turnTimerPlayer", out int playerSeconds) && playerSeconds > 0)
-            {
-                _ownTurnSeconds = playerSeconds;
-                _ownTurnSecondsFromMatch = true;
-            }
-            else if (TryReadInt(gameInfo, "turnTime", out int turnSeconds) && turnSeconds > 0)
-            {
-                _ownTurnSeconds = turnSeconds;
-                _ownTurnSecondsFromMatch = true;
-            }
-
-            ApplyExpansionTurnTimers();
-        }
-
-        private void RememberTurnTimerCatalog(JsonElement turntimers)
-        {
-            ReadTurnTimerMap(turntimers, "default", _defaultTurnSeconds);
-            ReadTurnTimerMap(turntimers, "start", _startTurnSecondsByExpansion);
-            ApplyExpansionTurnTimers();
-        }
-
-        private static void ReadTurnTimerMap(JsonElement turntimers, string phase, Dictionary<string, int> target)
-        {
-            if (!turntimers.TryGetProperty(phase, out var map) || map.ValueKind != JsonValueKind.Object) return;
-            foreach (var entry in map.EnumerateObject())
-            {
-                if (entry.Value.ValueKind == JsonValueKind.Number && entry.Value.TryGetInt32(out int seconds) && seconds > 0)
-                    target[entry.Name] = seconds;
-            }
-        }
-
-        private void ApplyExpansionTurnTimers()
-        {
-            if (string.IsNullOrEmpty(_matchExpansion)) return;
-
-            if (!_ownTurnSecondsFromMatch &&
-                _defaultTurnSeconds.TryGetValue(_matchExpansion, out int normalSeconds) &&
-                normalSeconds > 0)
-            {
-                _ownTurnSeconds = normalSeconds;
-            }
-
-            if (_startTurnSecondsByExpansion.TryGetValue(_matchExpansion, out int setupSeconds) && setupSeconds > 0)
-                _startTurnSeconds = setupSeconds;
-        }
-
         private static string TryReadString(JsonElement obj, params string[] props)
         {
             if (obj.ValueKind != JsonValueKind.Object) return "";
@@ -420,6 +465,11 @@ namespace CoreWebView2
             {
                 var p = GetOrCreatePlayer(i);
                 p.Name = orderedNames[i];
+                if (_pendingPlayerUserIds.TryGetValue(p.Name, out string? userId))
+                {
+                    p.UserId = userId;
+                    p.HasLeftGame = _pendingMatchLeaveUserIds.Contains(userId);
+                }
                 if (_pendingColorPrefs.TryGetValue(p.Name, out var info) && info.elo > 0)
                 {
                     p.Elo = info.elo;
@@ -698,9 +748,11 @@ namespace CoreWebView2
                 {
                     this.BeginInvoke((Action)(() =>
                     {
-                        if (_startPlayerIndex >= 0 && _startPlayerIndex == _myPlayerIndex)
+                        if (_startPlayerIndex >= 0)
                         {
-                            StartMyTurnTimer(_startTurnSeconds);
+                            _activePlayerIndex = _startPlayerIndex;
+                            StartMyTurnTimer();
+                            UpdateProtocolPreview(force: true);
                         }
                     }));
                 }
@@ -747,9 +799,8 @@ namespace CoreWebView2
                     if (dataElem.TryGetProperty("ACTION_OWNER_INDEX", out var aoElem) && aoElem.ValueKind == JsonValueKind.Number)
                         actionOwner = aoElem.GetInt32();
 
-                    if (dataElem.TryGetProperty("gameActionState", out var gasElem) && gasElem.ValueKind == JsonValueKind.String)
+                    if (TryGetGameActionState(dataElem, out string base64))
                     {
-                        string base64 = gasElem.GetString() ?? "";
                         if (!string.IsNullOrEmpty(base64))
                         {
                             if (TryDecodeGameAction(base64, actionOwner, out string actionSummary, "IN"))
@@ -810,7 +861,10 @@ namespace CoreWebView2
             if (el.ValueKind == JsonValueKind.String)
             {
                 string s = el.GetString() ?? "";
-                if ((s.StartsWith("{") || s.StartsWith("[")) && s.Contains("gameActionState"))
+                bool containsActionState =
+                    s.IndexOf("gameActionState", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    s.IndexOf("GAME_ACTION_STATE", StringComparison.OrdinalIgnoreCase) >= 0;
+                if ((s.StartsWith("{") || s.StartsWith("[")) && containsActionState)
                 {
                     try
                     {
@@ -831,12 +885,11 @@ namespace CoreWebView2
 
             if (el.ValueKind == JsonValueKind.Object)
             {
-                if (el.TryGetProperty("gameActionState", out var gas) && gas.ValueKind == JsonValueKind.String)
+                if (TryGetGameActionState(el, out string b64))
                 {
-                    string b64 = gas.GetString() ?? "";
                     int owner = -1;
                     TryReadInt(el, "ACTION_OWNER_INDEX", out owner);
-                    if (!string.IsNullOrEmpty(b64)) actions.Add((b64, owner));
+                    actions.Add((b64, owner));
                 }
 
                 if (names.Count == 0 && el.TryGetProperty("players", out var pArr) && pArr.ValueKind == JsonValueKind.Array)
