@@ -267,6 +267,12 @@ namespace CoreWebView2
             return giveList.Count > 0 || getList.Count > 0;
         }
 
+        private static string FormatTradeResources(List<(int resIdx, int count)> resources)
+        {
+            string[] names = { "Ho", "Le", "Wo", "We", "Er" };
+            return string.Join("+", resources.Select(resource => $"{resource.count}{names[resource.resIdx]}"));
+        }
+
         private static bool TryExtractMonopolyResource(byte[] bytes, out int resIdx)
         {
             resIdx = -1;
@@ -725,7 +731,11 @@ namespace CoreWebView2
                             var partner = GetOrCreatePlayer(partnerId);
                             foreach (var (rIdx, cnt) in getList) ConsumeKnownResources(partner, (rIdx, cnt));
                             foreach (var (rIdx, cnt) in giveList) { partner.Res[rIdx] += cnt; partner.TotalCards += cnt; }
-                            _lastActionHint = $"Handel {GetShortPlayerLabel(ownerIndex)} <-> {GetShortPlayerLabel(partnerId)}";
+                            string owner = GetShortPlayerLabel(ownerIndex);
+                            string partnerLabel = GetShortPlayerLabel(partnerId);
+                            _lastActionHint = source == "REPLAY" && giveList.Count > 0 && getList.Count > 0
+                                ? $"Handel: {owner} {FormatTradeResources(giveList)} <-> {partnerLabel} {FormatTradeResources(getList)}"
+                                : $"Handel {owner} <-> {partnerLabel}";
                         }
                         else
                         {

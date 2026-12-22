@@ -631,7 +631,8 @@ namespace CoreWebView2
                 }
             }
 
-            // Spieler-Stat-Boxen laufen im Uhrzeigersinn ab Oben-Links = ICH.
+            // HUD-Ecken entsprechen den Sitzpositionen: 0 oben links, 1 unten links,
+            // 2 oben rechts und 3 unten rechts.
             float hudBoxW = IsReplayView
                 ? Math.Clamp(Math.Min(Width, Height) * 0.23f, 132f, 178f)
                 : Math.Clamp(Width * 0.24f, 132f, 178f);
@@ -643,11 +644,8 @@ namespace CoreWebView2
             if (PlayerHuds != null && PlayerHuds.Count > 0)
             {
                 var ordered = PlayerHuds.OrderBy(h => h.PlayerId).ToList();
-                int n = ordered.Count;
-                int startIdx = ordered.FindIndex(h => h.PlayerId == MyPlayerId);
-                if (startIdx < 0) startIdx = 0;
+                int[] playerSlots = { 0, 3, 1, 2 };
 
-                // Slot 0: Oben-Links (ICH), danach im Uhrzeigersinn.
                 RectangleF[] cornerRects =
                 {
                     new RectangleF(hudMargin, hudMargin, hudBoxW, hudBoxH),
@@ -656,7 +654,7 @@ namespace CoreWebView2
                     new RectangleF(hudMargin, Height - hudBoxH - hudMargin, hudBoxW, hudBoxH)
                 };
 
-                if (n >= 3)
+                if (ordered.Any(h => h.PlayerId == 2) && ordered.Any(h => h.PlayerId == 3))
                 {
                     float rightCenterX = cornerRects[1].Left + cornerRects[1].Width * 0.5f;
                     float rightX = rightCenterX + (Width - hudMargin - rightCenterX) / 3f;
@@ -668,7 +666,7 @@ namespace CoreWebView2
                         new PointF(rightX, arrowStartY + arrowTrim),
                         new PointF(rightX, arrowEndY - arrowTrim));
                 }
-                if (n >= 4)
+                if (ordered.Any(h => h.PlayerId == 0) && ordered.Any(h => h.PlayerId == 1))
                 {
                     float leftCenterX = cornerRects[0].Left + cornerRects[0].Width * 0.5f;
                     float leftX = leftCenterX - (leftCenterX - hudMargin) / 3f;
@@ -681,9 +679,9 @@ namespace CoreWebView2
                         new PointF(leftX, arrowEndY + arrowTrim));
                 }
 
-                for (int slot = 0; slot < Math.Min(4, n); slot++)
+                foreach (var hud in ordered.Where(h => h.PlayerId >= 0 && h.PlayerId < playerSlots.Length))
                 {
-                    var hud = ordered[(startIdx + slot) % n];
+                    int slot = playerSlots[hud.PlayerId];
                     DrawPlayerCornerHud(g, hud, cornerRects[slot]);
                     if (hud.PlayerId == TurnCountdownPlayerId)
                     {

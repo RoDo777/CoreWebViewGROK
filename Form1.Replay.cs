@@ -25,6 +25,9 @@ namespace CoreWebView2
             public List<string> Names = new();
             public List<(string Name, int Color)> ColorPrefs = new();
             public List<(string Base64, int Owner)> Actions = new();
+            public string MatchId = "";
+            public Dictionary<string, string> UserNames = new(StringComparer.OrdinalIgnoreCase);
+            public List<ReplayChatEntry> Chat = new();
         }
 
         private static readonly Regex ReplayActionRegex = new(
@@ -60,7 +63,8 @@ namespace CoreWebView2
                     return "Log ohne Partie-Seed: " + path;
                 }
 
-                var actions = DeduplicateReplayActions(match.Actions);
+                var actions = DeduplicateReplayActions(match.Actions, out int[] actionCounts);
+                match.Chat = PrepareReplayChat(match, actionCounts);
                 _loadedReplay = match;
                 _replayActions = actions;
                 ShowMoveView(true);
@@ -129,6 +133,7 @@ namespace CoreWebView2
             if (_lblZoom != null) _lblZoom.Visible = !show;
             if (_btnZoomIn != null) _btnZoomIn.Visible = !show;
             ArrangeLayout();
+            RefreshChatDisplay();
             if (!show) return;
 
             _moveBoard?.BringToFront();
@@ -189,7 +194,20 @@ namespace CoreWebView2
                 for (int i = 0; i < target; i++)
                 {
                     var (base64, owner) = _replayActions[i];
-                    TryDecodeGameAction(base64, owner, out _, "REPLAY");
+                    string previousActionHint = _lastActionHint;
+                    if (TryDecodeGameAction(base64, owner, out string actionSummary, "REPLAY") &&
+                        _lastActionHint.Equals(previousActionHint, StringComparison.Ordinal) &&
+                        !string.IsNullOrWhiteSpace(actionSummary))
+                    {
+                        string description = actionSummary switch
+                        {
+                            "Trade_CancelTrade" => "Handel abgebrochen",
+                            "Trade_FinishTrade" => "Handel abgeschlossen",
+                            _ => actionSummary.Replace("Base_", "", StringComparison.Ordinal).Replace('_', ' ')
+                        };
+                        string actor = owner >= 0 ? $"{GetShortPlayerLabel(owner)} " : "";
+                        _lastActionHint = actor + description;
+                    }
                     SyncBoardPlayerHuds();
                 }
                 _replayCursor = target;
@@ -208,6 +226,7 @@ namespace CoreWebView2
             SetTrackWithoutSeek(target, count);
             UpdateMoveCaption();
             UpdateProtocolPreview(force: true);
+            RefreshChatDisplay();
         }
 
         private void SetTrackWithoutSeek(int value, int count)
@@ -264,15 +283,40 @@ namespace CoreWebView2
             _moveBoard?.Update();
         }
 
-        private ReplayMatch? PickReplayMatch(List<(string Tag, string Body)> blocks)
+        private ReplayMatch? PickReplayMatch(List<(string Tag, string Body, string Time)> blocks)
         {
             var matches = new List<ReplayMatch>();
             ReplayMatch? current = null;
             var early = new List<(string Base64, int Owner)>();
+            var earlyChat = new List<ReplayChatEntry>();
+            string activeMatchId = "";
 
-            foreach (var (tag, body) in blocks)
+            foreach (var (tag, body, time) in blocks)
             {
                 if (tag is "ACTION_IN" or "ACTION_OUT") continue;
+
+                if (tag == "WS_FRAME")
+                {
+                    ReadReplayChatFrame(body, time, activeMatchId, out string joinedMatchId, out var chatEntries);
+                    if (!string.IsNullOrEmpty(joinedMatchId))
+                    {
+                        if (current != null && !string.IsNullOrEmpty(current.MatchId) &&
+                            !current.MatchId.Equals(joinedMatchId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            current = null;
+                            early.Clear();
+                            earlyChat.Clear();
+                        }
+                        activeMatchId = joinedMatchId;
+                        if (current != null && string.IsNullOrEmpty(current.MatchId))
+                            current.MatchId = joinedMatchId;
+                    }
+                    foreach (var entry in chatEntries)
+                    {
+                        if (current == null) earlyChat.Add(new ReplayChatEntry(early.Count, entry));
+                        else current.Chat.Add(new ReplayChatEntry(current.Actions.Count, entry));
+                    }
+                }
 
                 bool setup = body.Contains("playerDetails", StringComparison.Ordinal) &&
                              body.Contains("colorSeed", StringComparison.Ordinal);
@@ -280,11 +324,16 @@ namespace CoreWebView2
                 {
                     if (current == null || current.Seed != seed)
                     {
-                        current = new ReplayMatch { Seed = seed };
+                        current = new ReplayMatch { Seed = seed, MatchId = activeMatchId };
                         if (early.Count > 0)
                         {
                             current.Actions.AddRange(early);
                             early.Clear();
+                        }
+                        if (earlyChat.Count > 0)
+                        {
+                            current.Chat.AddRange(earlyChat);
+                            earlyChat.Clear();
                         }
                         matches.Add(current);
                     }
@@ -303,27 +352,32 @@ namespace CoreWebView2
             return matches.LastOrDefault(m => m.Seed != 0 && m.Actions.Count > 0);
         }
 
-        private static List<(string Base64, int Owner)> DeduplicateReplayActions(List<(string Base64, int Owner)> actions)
+        private static List<(string Base64, int Owner)> DeduplicateReplayActions(List<(string Base64, int Owner)> actions, out int[] actionCounts)
         {
             var seenPayload = new HashSet<string>();
             var seenStep = new HashSet<string>();
             var result = new List<(string Base64, int Owner)>();
-            foreach (var action in actions)
+            actionCounts = new int[actions.Count + 1];
+            for (int i = 0; i < actions.Count; i++)
             {
-                if (!seenPayload.Add(action.Base64)) continue;
-                try
+                var action = actions[i];
+                if (seenPayload.Add(action.Base64))
                 {
-                    byte[] bytes = Convert.FromBase64String(action.Base64);
-                    int actionId = ReadReplayActionId(bytes);
-                    int owner = action.Owner >= 0 ? action.Owner : TryExtractThriftPlayerId(bytes);
-                    int step = TryExtractUniqueId(bytes);
-                    if (step > 0 && !seenStep.Add($"{actionId}:{owner}:{step}")) continue;
+                    try
+                    {
+                        byte[] bytes = Convert.FromBase64String(action.Base64);
+                        int actionId = ReadReplayActionId(bytes);
+                        int owner = action.Owner >= 0 ? action.Owner : TryExtractThriftPlayerId(bytes);
+                        int step = TryExtractUniqueId(bytes);
+                        if (step <= 0 || seenStep.Add($"{actionId}:{owner}:{step}"))
+                            result.Add(action);
+                    }
+                    catch (FormatException ex)
+                    {
+                        System.Diagnostics.Debug.WriteLine($"Replay-Aktion konnte nicht gelesen werden: {ex.Message}");
+                    }
                 }
-                catch
-                {
-                    continue;
-                }
-                result.Add(action);
+                actionCounts[i + 1] = result.Count;
             }
             return result;
         }
@@ -380,11 +434,14 @@ namespace CoreWebView2
             {
                 var names = new List<string>();
                 var prefs = new List<(string Name, int Color)>();
+                var userNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var player in details.EnumerateArray())
                 {
                     string name = TryReadString(player, "displayName", "name", "playerName");
                     if (string.IsNullOrWhiteSpace(name)) continue;
                     names.Add(name);
+                    string userId = TryReadString(player, "userId", "user_id");
+                    if (!string.IsNullOrEmpty(userId)) userNames[userId] = name;
                     TryReadPlayerColor(player, "playercolor", out int color);
                     prefs.Add((name, color));
                 }
@@ -392,6 +449,7 @@ namespace CoreWebView2
                 {
                     match.Names = names;
                     match.ColorPrefs = prefs;
+                    match.UserNames = userNames;
                     return true;
                 }
             }
@@ -426,22 +484,24 @@ namespace CoreWebView2
             return false;
         }
 
-        private static List<(string Tag, string Body)> ReadLogBlocks(string path)
+        private static List<(string Tag, string Body, string Time)> ReadLogBlocks(string path)
         {
-            var blocks = new List<(string Tag, string Body)>();
+            var blocks = new List<(string Tag, string Body, string Time)>();
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             using var reader = new StreamReader(stream);
             var body = new StringBuilder();
             string tag = "";
+            string time = "";
             string? line;
             while ((line = reader.ReadLine()) != null)
             {
-                var header = Regex.Match(line, @"^===\s*\[\d{2}:\d{2}:\d{2}\]\s*(\w+)\s*===\s*$");
+                var header = Regex.Match(line, @"^===\s*\[(\d{2}:\d{2}:\d{2})\]\s*(\w+)\s*===\s*$");
                 if (header.Success)
                 {
                     if (tag.Length > 0)
-                        blocks.Add((tag, body.ToString()));
-                    tag = header.Groups[1].Value;
+                        blocks.Add((tag, body.ToString(), time));
+                    time = header.Groups[1].Value;
+                    tag = header.Groups[2].Value;
                     body.Clear();
                 }
                 else if (tag.Length > 0)
@@ -450,7 +510,7 @@ namespace CoreWebView2
                 }
             }
             if (tag.Length > 0)
-                blocks.Add((tag, body.ToString()));
+                blocks.Add((tag, body.ToString(), time));
             return blocks;
         }
 

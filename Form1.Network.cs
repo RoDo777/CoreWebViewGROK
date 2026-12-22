@@ -96,7 +96,12 @@ namespace CoreWebView2
                     if (actionOwner >= 0 && _myPlayerIndex >= 0 && actionOwner != _myPlayerIndex)
                     {
                         var botPlayer = GetOrCreatePlayer(actionOwner);
-                        botPlayer.IsBot = true;
+                        if (botPlayer.HasLeftGame && !botPlayer.IsBot)
+                        {
+                            botPlayer.IsBot = true;
+                            AppendActionDumpLine($"[BOT-REPLACEMENT] Bot übernimmt Spieler {botPlayer.Index} ({botPlayer.Name})");
+                            UpdateProtocolPreview(force: true);
+                        }
                     }
 
                     if (TryDecodeGameAction(base64, actionOwner, out string actionSummary, "OUT"))
@@ -263,6 +268,7 @@ namespace CoreWebView2
                         }
                     }
                 }
+                HandleLiveChat(root);
             }
             catch { }
         }
@@ -298,10 +304,13 @@ namespace CoreWebView2
                     {
                         player.HasLeftGame = true;
                         changed = true;
+                        AppendActionDumpLine($"[MATCH-LEAVE] Spieler {player.Index} ({player.Name}) hat das Spiel verlassen");
                     }
                 }
 
+                RememberLiveChatPlayers();
                 if (changed) UpdateProtocolPreview(force: true);
+                if (!_moveViewVisible) RefreshChatDisplay();
             }));
         }
 
@@ -362,7 +371,7 @@ namespace CoreWebView2
 
                     player.HasLeftGame = true;
                     changed = true;
-                    AppendActionDumpLine($"[MATCH-LEAVE] Spieler {player.Index} ({player.Name}) auf letzten Platz gesetzt");
+                    AppendActionDumpLine($"[MATCH-LEAVE] Spieler {player.Index} ({player.Name}) hat das Spiel verlassen und wird auf den letzten Platz gesetzt");
                 }
 
                 foreach (string userId in joinedUserIds)
@@ -370,9 +379,10 @@ namespace CoreWebView2
                     _pendingMatchLeaveUserIds.Remove(userId);
                     var player = _players.Values.FirstOrDefault(p =>
                         p.UserId.Equals(userId, StringComparison.OrdinalIgnoreCase));
-                    if (player == null || !player.HasLeftGame) continue;
+                    if (player == null || (!player.HasLeftGame && !player.IsBot)) continue;
 
                     player.HasLeftGame = false;
+                    player.IsBot = false;
                     changed = true;
                     AppendActionDumpLine($"[MATCH-JOIN] Spieler {player.Index} ({player.Name}) wieder aktiv");
                 }
@@ -510,6 +520,8 @@ namespace CoreWebView2
             var dbg = string.Join(", ", orderedNames.Select((n, idx) =>
                 $"{idx}={n}(pref={prefArr[idx].prefColor}->{CatanBoardControl.GetPlayerColorName(idx)})"));
             AppendActionDumpLine($"[PLAYERS] cSeed={_currentColorSeed} | {dbg}");
+            RememberLiveChatPlayers(playerSetup: true);
+            RefreshChatDisplay();
         }
 
         private void RememberColorPref(string name, int prefColor, int altColor, double elo)
@@ -732,9 +744,10 @@ namespace CoreWebView2
                 if (root.TryGetProperty("extCode", out var extElem) && extElem.GetString() == "GAME_MULTIPLAYER_RESULT" &&
                     root.TryGetProperty("data", out var resData) && resData.ValueKind == JsonValueKind.Object)
                 {
+                    JsonElement resultData = resData.Clone();
                     this.BeginInvoke((Action)(() =>
                     {
-                        if (TryParseMultiplayerResult(resData))
+                        if (TryParseMultiplayerResult(resultData))
                         {
                             StopMyTurnTimer();
                             _lastActionHint = "Spielende";

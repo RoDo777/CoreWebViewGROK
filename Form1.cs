@@ -112,6 +112,10 @@ namespace CoreWebView2
         private Button _btnZoomOut = null!;
         private Label _lblZoom = null!;
         private Button _btnZoomIn = null!;
+        private Panel _layoutSplitter = null!;
+        private int _layoutSplitterX = -1;
+        private int _splitterDragOffset;
+        private bool _isDraggingSplitter;
         private Label _lblQuickStatus = null!;
         private Button _btnCopyProtocol = null!;
         private Button _btnCopyDump = null!;
@@ -168,6 +172,29 @@ namespace CoreWebView2
             _boardView = new CatanBoardControl();
             this.Controls.Add(_boardView);
             _boardView.BringToFront();
+
+            _layoutSplitter = new Panel
+            {
+                BackColor = Color.FromArgb(64, 74, 86),
+                BorderStyle = BorderStyle.FixedSingle,
+                Cursor = Cursors.VSplit
+            };
+            _layoutSplitter.Paint += (s, args) =>
+            {
+                int centerX = _layoutSplitter.ClientSize.Width / 2;
+                int centerY = _layoutSplitter.ClientSize.Height / 2;
+                using var gripPen = new Pen(Color.FromArgb(220, 235, 235, 235), 2f);
+                for (int offset = -1; offset <= 1; offset++)
+                {
+                    int y = centerY + offset * 8;
+                    args.Graphics.DrawLine(gripPen, centerX - 4, y, centerX + 4, y);
+                }
+            };
+            _layoutSplitter.MouseDown += LayoutSplitter_MouseDown;
+            _layoutSplitter.MouseMove += LayoutSplitter_MouseMove;
+            _layoutSplitter.MouseUp += LayoutSplitter_MouseUp;
+            this.Controls.Add(_layoutSplitter);
+            _layoutSplitter.BringToFront();
 
             _boardView.OwnResourceAdjusted += OnOwnResourceAdjusted;
 
@@ -394,12 +421,33 @@ namespace CoreWebView2
                 ForeColor = Color.FromArgb(25, 25, 25)
             };
 
+            _lblChat = new Label
+            {
+                Text = "Chat",
+                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(235, 235, 235),
+                BackColor = Color.FromArgb(24, 24, 28),
+                TextAlign = ContentAlignment.MiddleLeft
+            };
+            _txtChat = new TextBox
+            {
+                Multiline = true,
+                ReadOnly = true,
+                ScrollBars = ScrollBars.Vertical,
+                WordWrap = true,
+                Font = new Font("Segoe UI", 9f),
+                BackColor = Color.FromArgb(250, 250, 250),
+                ForeColor = Color.FromArgb(25, 25, 25)
+            };
+
             this.Controls.Add(_lblQuickStatus);
             this.Controls.Add(_btnCopyProtocol);
             this.Controls.Add(_btnCopyDump);
             this.Controls.Add(_btnRefreshProtocol);
             this.Controls.Add(_btnReplay);
             this.Controls.Add(_txtProtocol);
+            this.Controls.Add(_lblChat);
+            this.Controls.Add(_txtChat);
         }
 
         private void InitMoveViewControls()
@@ -496,7 +544,7 @@ namespace CoreWebView2
         private void Form1_KeyDown(object? sender, KeyEventArgs e)
         {
             if (!_moveViewVisible || _loadedReplay == null) return;
-            if (ActiveControl == _txtProtocol) return;
+            if (ActiveControl == _txtProtocol || ActiveControl == _txtChat) return;
 
             int jump = e.Control ? 10 : 1;
             if (e.KeyCode is Keys.Right or Keys.Down)
@@ -518,24 +566,37 @@ namespace CoreWebView2
             if (_boardView == null) return;
 
             int margin = 6;
+            int splitterW = 18;
             int footerH = 32;
             int clientW = this.ClientSize.Width;
             int clientH = this.ClientSize.Height;
 
             if (clientW < 400 || clientH < 300) return;
 
-            int desiredLeftWidth = (int)(clientW * (2f / 3f)) - margin;
             int minimumRightWidth = Math.Min(400, Math.Max(240, clientW / 3));
-            int maximumLeftWidth = Math.Max(0, clientW - minimumRightWidth - margin * 2);
-            int leftW = Math.Min(desiredLeftWidth, maximumLeftWidth);
-            int rightX = leftW + margin;
+            int availableColumnWidth = clientW - splitterW - margin * 3;
+            minimumRightWidth = Math.Min(minimumRightWidth, Math.Max(0, availableColumnWidth));
+            int minimumLeftWidth = Math.Min(240, Math.Max(160, clientW / 3));
+            minimumLeftWidth = Math.Min(minimumLeftWidth, Math.Max(0, availableColumnWidth - minimumRightWidth));
+            int minimumSplitterX = margin + minimumLeftWidth;
+            int maximumSplitterX = clientW - minimumRightWidth - splitterW - margin * 2;
+            if (_layoutSplitterX < 0)
+                _layoutSplitterX = (int)(clientW * (2f / 3f)) - margin - splitterW;
+            _layoutSplitterX = Math.Clamp(_layoutSplitterX, minimumSplitterX, maximumSplitterX);
+
+            int rightX = _layoutSplitterX + splitterW + margin;
             int rightW = clientW - rightX - margin;
             int transportH = _moveViewVisible ? 36 : 0;
 
-            webView21.Bounds = new Rectangle(margin, margin, leftW - margin, clientH - footerH - margin - transportH);
+            webView21.Bounds = new Rectangle(margin, margin, _layoutSplitterX - margin, clientH - footerH - margin - transportH);
             if (_moveBoard != null)
                 _moveBoard.Bounds = webView21.Bounds;
             LayoutMoveTransport(webView21.Bounds);
+            if (_layoutSplitter != null)
+            {
+                _layoutSplitter.Bounds = new Rectangle(_layoutSplitterX, margin, splitterW, clientH - footerH - margin - transportH);
+                _layoutSplitter.BringToFront();
+            }
 
             if (_lblClock != null)
             {
@@ -570,7 +631,35 @@ namespace CoreWebView2
 
             int protoY = barY + barH + margin;
             int protoH = clientH - protoY - margin;
-            _txtProtocol.Bounds = new Rectangle(rightX, protoY, rightW, protoH);
+            int protocolWidth = (rightW - margin) / 2;
+            int chatX = rightX + protocolWidth + margin;
+            int chatWidth = rightW - protocolWidth - margin;
+            int chatHeaderHeight = Math.Min(22, protoH);
+            _txtProtocol.Bounds = new Rectangle(rightX, protoY, protocolWidth, protoH);
+            _lblChat.Bounds = new Rectangle(chatX, protoY, chatWidth, chatHeaderHeight);
+            _txtChat.Bounds = new Rectangle(chatX, protoY + chatHeaderHeight, chatWidth, Math.Max(0, protoH - chatHeaderHeight));
+        }
+
+        private void LayoutSplitter_MouseDown(object? sender, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left) return;
+            _isDraggingSplitter = true;
+            _splitterDragOffset = e.X;
+            _layoutSplitter.Capture = true;
+        }
+
+        private void LayoutSplitter_MouseMove(object? sender, MouseEventArgs e)
+        {
+            if (!_isDraggingSplitter) return;
+            _layoutSplitterX = PointToClient(Cursor.Position).X - _splitterDragOffset;
+            ArrangeLayout();
+        }
+
+        private void LayoutSplitter_MouseUp(object? sender, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left) return;
+            _isDraggingSplitter = false;
+            _layoutSplitter.Capture = false;
         }
 
         private void LayoutMoveTransport(Rectangle board)
@@ -1178,6 +1267,20 @@ namespace CoreWebView2
             sb.AppendLine($"AM-ZUG: {activeLabel} -> {_lastActionHint} (Letzter Wurf: {_lastDiceText})");
             if (!string.IsNullOrWhiteSpace(_activeTradeOffer))
                 sb.AppendLine($"HANDEL-OFFEN: {_activeTradeOffer}");
+
+            var departedPlayers = orderedPlayers.Where(p => p.HasLeftGame).ToList();
+            if (departedPlayers.Count > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine("// MATCH-STATUS");
+                foreach (var player in departedPlayers)
+                {
+                    string replacement = player.IsBot
+                        ? "BOT hat den Platz übernommen"
+                        : "Bot-Ersatz noch nicht durch eine Aktion bestätigt";
+                    sb.AppendLine($"MATCH: {player.Name} hat das Spiel verlassen; {replacement}");
+                }
+            }
 
             return sb.ToString();
         }

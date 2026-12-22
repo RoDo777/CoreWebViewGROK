@@ -8,8 +8,6 @@
 
 - [07] Räuberposition auf der Taktik-Insel prüfen und korrigieren; der Marker wird aktuell auf einem falschen Feld angezeigt.
 
-- [09] Die Spielmeldung „Spieler XY hat das Spiel verlassen, wird durch … ersetzt“ erfassen und in der Dashboard-Ansicht anzeigen; damit den betroffenen Spieler zuverlässig als durch einen Bot ersetzt kennzeichnen.
-
 - [19] **Seltene Replay-Inferenz vormerken:** Wenn das Opfer vor einem Raub nachweislich nur Karten einer einzigen bekannten Ressource hatte, kann die geraubte Karte dem Räuber eindeutig als diese Ressource zugerechnet werden. Die direkte Ein-Ressourcentyp-Erkennung ist bereits im Code vorhanden und soll erhalten bleiben; bei mehreren möglichen Typen oder vorheriger Unsicherheit nichts erraten.
 
 - [21] **Startspieler am Replay-Anfang anzeigen:** Bereits bei Zug 0 (z. B. 0/144) soll erkennbar sein, wer der Startspieler ist, bevor dessen erste Aktion oder sein erster Wurf im Replay erscheint.
@@ -30,4 +28,4 @@
 
 - [29] **Kartenabwurf nach einer Sieben im Replay anzeigen:** Wenn bei einer Sieben ein Spieler mit mehr als sieben Handkarten abwerfen muss, Spielerfarbe oder -name und die abgeworfene Anzahl textuell anzeigen, z. B. „Blau wirft 6 Karten ab“. Die Ressourcenaufteilung nur ergänzen, wenn sie aus den Aktionsdaten bekannt ist, z. B. „2 Holz, 3 Weizen, 1 Erz“; nichts erraten.
 
-- [31] **Spielerhandel im Replay bei beiden Partnern anzeigen:** Den Handelshinweis (z. B. „Handel Blau – Rot“) neben beiden beteiligten Spieler-HUDs ausgeben. Zusätzlich bei jedem Spieler die Ressource anzeigen, die er durch den Tausch erhält, z. B. beim Verkäufer „erhält 1 Holz“ und beim Käufer „erhält 1 Erz“. Partner und Ressourcen aus den Aktionsdaten ableiten, nichts erraten.
+- [31] **Spielerhandel im Replay bei beiden Partnern anzeigen:** Den Handelshinweis (z. B. „Handel Blau – Rot“) neben beiden beteiligten Spieler-HUDs ausgeben. Zusätzlich bei jedem Spieler die Ressource anzeigen, die er durch den abgeschlossenen Tausch erhält, z. B. beim Verkäufer „erhält 1 Holz“ und beim Käufer „erhält 1 Erz“. Der Spieler am Zug kann ein Angebot machen und jederzeit selbst abbrechen. Andere Spieler können es annehmen, ablehnen, ein Gegenangebot machen oder ignorieren; ignorierte Angebote laufen bis zum Abbruch durch den Anbieter oder bis zum Zugende. Der Anbieter muss ein Gegenangebot nicht akzeptieren. Ein Tausch gilt erst als vollzogen, wenn Anbieter und Interessent die endgültigen Bedingungen akzeptiert haben und die Aktionsdaten den Abschluss bestätigen. `Trade_CancelTrade` bedeutet, dass der Anbieter das Angebot beendet hat, nicht automatisch, dass alle anderen Spieler abgelehnt haben. Ignorieren, ausdrückliche Ablehnung, Gegenangebot und Annahme als unterschiedliche Zustände behandeln; einzelne Antworten nur anzeigen, wenn sie semantisch eindeutig aus den aufgezeichneten `GAME_TRADE`-Daten hervorgehen. Partner, Ressourcen und Status nicht erraten.
